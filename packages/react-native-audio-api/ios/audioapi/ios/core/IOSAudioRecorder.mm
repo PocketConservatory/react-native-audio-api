@@ -145,12 +145,27 @@ void IOSAudioRecorder::handleHardwareChange()
   }
 
   std::scoped_lock hardwareChangeLock(hardwareChangeMutex_);
-  BOOL formatChanged = NO;
-  if (![nativeRecorder_ refreshResolvedInputFormatReturningChanged:&formatChanged]) {
+  applyLiveInputFormatLocked(InputRateChangeReason::Notification);
+}
+
+void IOSAudioRecorder::applyLiveInputFormatLocked(InputRateChangeReason reason)
+{
+  if (isIdle()) {
     return;
   }
 
-  if (!formatChanged) {
+  const double previousSampleRate = [nativeRecorder_ getResolvedInputFormat].sampleRate;
+  BOOL formatChanged = NO;
+  const BOOL didRefresh =
+      [nativeRecorder_ refreshResolvedInputFormatReturningChanged:&formatChanged];
+
+  // A notification whose format can't be read yet waits for the next one, disarmed. start() has
+  // no next one, and keeps the format it just resolved, so it arms anyway.
+  if (!didRefresh && reason != InputRateChangeReason::Startup) {
+    return;
+  }
+
+  if (!didRefresh || !formatChanged) {
     if (state_.load(std::memory_order_acquire) == RecorderState::Recording) {
       [nativeRecorder_ setInputArmed:true];
     }
@@ -160,6 +175,13 @@ void IOSAudioRecorder::handleHardwareChange()
   auto result = reprepareForLiveInput();
   if (result.is_err()) {
     reportError("iOS recorder error: " + result.unwrap_err());
+    return;
+  }
+
+  // stop() stores Idle before taking the lock, so the take may have ended during the reprepare.
+  const double sampleRate = [nativeRecorder_ getResolvedInputFormat].sampleRate;
+  if (sampleRate != previousSampleRate && !isIdle()) {
+    reportInputRateChanged(previousSampleRate, sampleRate, reason);
   }
 }
 
@@ -272,13 +294,18 @@ Result<NoneType, std::string> IOSAudioRecorder::start()
     outputsResult = prepareOutputs(streamFormat);
 
     if (outputsResult.is_ok()) {
-      [nativeRecorder_ setInputArmed:true];
       state_.store(RecorderState::Recording, std::memory_order_release);
-      return Ok(None);
+    } else {
+      stopRecorder(nativeRecorder_);
+      abandoned = detachSideEffects();
     }
+  }
 
-    stopRecorder(nativeRecorder_);
-    abandoned = detachSideEffects();
+  if (outputsResult.is_ok()) {
+    // Armed here, once the outputs match the live format: an engine rebuild on another thread
+    // during the start was dropped by the handler while the session was still Idle.
+    applyLiveInputFormatLocked(InputRateChangeReason::Startup);
+    return outputsResult;
   }
 
   // Closes the outputs prepared before the one that failed, with no recorder mutex held.
@@ -296,10 +323,15 @@ Result<FileInfo, std::string> IOSAudioRecorder::stop()
   }
 
   state_.store(RecorderState::Idle, std::memory_order_release);
-  [nativeRecorder_ setInputArmed:false];
-  inputChannelCount_ = 0;
-  lastCallbackFrameCount_.store(0, std::memory_order_release);
-  streamSampleRate_.store(0.0F, std::memory_order_release);
+  {
+    // Waits out a handler that could re-arm the input; later ones see Idle under the lock.
+    // Released before the native stop, which restarts the engine.
+    std::scoped_lock hardwareChangeLock(hardwareChangeMutex_);
+    [nativeRecorder_ setInputArmed:false];
+    inputChannelCount_ = 0;
+    lastCallbackFrameCount_.store(0, std::memory_order_release);
+    streamSampleRate_.store(0.0F, std::memory_order_release);
+  }
   [nativeRecorder_ stop];
 
   {

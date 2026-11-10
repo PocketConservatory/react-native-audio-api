@@ -24,6 +24,7 @@ class IAudioEventHandlerRegistry;
 class RecorderAdapterNode;
 struct AudioRecorderOptions;
 struct PlatformFileBackend;
+enum class InputRateChangeReason : uint8_t;
 
 /// Platform-independent half of a microphone recorder: subclasses own the platform input
 /// stream; the file writer, the JS callback and the adapter node are managed here, from
@@ -69,6 +70,9 @@ class AudioRecorder {
 
   void setOnErrorCallback(uint64_t callbackId);
   void clearOnErrorCallback();
+
+  void setOnInputRateChangedCallback(uint64_t callbackId);
+  void clearOnInputRateChangedCallback();
 
   virtual double getCurrentDuration() const;
 
@@ -178,6 +182,13 @@ class AudioRecorder {
   /// Delivers @p message to the JS error callback, if one is registered.
   void reportError(const std::string &message);
 
+  /// Tells the JS input-rate callback, if one is registered, that the input is now read at
+  /// @p sampleRate.
+  void reportInputRateChanged(
+      double previousSampleRate,
+      double sampleRate,
+      InputRateChangeReason reason);
+
   /// Payload of @p handle, or nullptr when not connected. Valid exactly as long as the handle
   /// is held, so callers keep the handle (or adapter_.mutex) for the pointer's lifetime.
   static RecorderAdapterNode *adapterNodeOf(
@@ -200,6 +211,7 @@ class AudioRecorder {
 
   std::mutex errorCallbackMutex_;
   std::atomic<uint64_t> errorCallbackId_{0};
+  std::atomic<uint64_t> inputRateChangedCallbackId_{0};
 
   std::shared_ptr<IAudioEventHandlerRegistry> audioEventHandlerRegistry_;
   std::shared_ptr<AudioFileProperties> fileProperties_ = nullptr;

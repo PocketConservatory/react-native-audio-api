@@ -59,15 +59,23 @@ class IOSAudioRecorder : public AudioRecorder {
   Result<NoneType, std::string> reprepareForLiveInput();
   void handleInputNotification(AudioEngineInputNotification notification, NSError *error);
   void handleHardwareChange();
+  /// Re-points the outputs at the live input format and arms the input while Recording. This is
+  /// the only place that arms the input outside a re-prepare, so it is armed only while the
+  /// outputs match that format. Reports a sample-rate change with @p reason. The caller must hold
+  /// `hardwareChangeMutex_`.
+  void applyLiveInputFormatLocked(InputRateChangeReason reason);
 
   int32_t inputChannelCount_{0};
-  /// Serializes `handleHardwareChange()` and `start()`. The engine may notify the same rebuilt
-  /// graph from two threads and starts it once either call returns, so a returning call must
-  /// find the outputs already re-prepared for the live format; and a call for a session that has
-  /// since stopped must finish before a new session prepares its outputs. Lock order: this
-  /// mutex, then the consumer mutexes, then `_engineLock` (briefly). The handler takes it only
-  /// after its `isIdle()` check, so the notification `start()`'s own engine start sends on the
-  /// same thread returns before reaching it.
+  /// Serializes `handleHardwareChange()`, `start()` and `stop()`. The engine may notify the same
+  /// rebuilt graph from two threads and starts it once either call returns, so a returning call
+  /// must find the outputs already re-prepared for the live format; a call for a session that has
+  /// since stopped must finish before a new session prepares its outputs; and none may re-arm a
+  /// session `stop()` has stopped. `start()` reads the live format again under it once the
+  /// session is Recording, so a change the handler dropped while the session was still idle is
+  /// not lost. Lock order: this mutex, then the consumer mutexes, then `_engineLock` (briefly).
+  /// The handler takes it only after its `isIdle()` check, and `stop()` only after storing Idle,
+  /// so the notification the engine sends on the same thread while `start()` or `stop()` runs
+  /// returns before reaching it.
   std::mutex hardwareChangeMutex_;
 };
 
