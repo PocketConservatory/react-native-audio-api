@@ -739,7 +739,6 @@ class TestableIOSAudioRecorder : public IOSAudioRecorder {
 
 - (void)testConcurrentHardwareChangeArmsInputOnlyAfterOutputsAreReprepared
 {
-  XCTSkip(@"Needs the input notified once at a time; see the iOS engine refactor.");
   _recorder->setRecorderState(RecorderState::Recording);
   FakeNativeAudioRecorder *nativeRecorder = self.nativeRecorder;
   nativeRecorder.reportsFormatChangeOnFirstRefresh = YES;
@@ -776,7 +775,6 @@ class TestableIOSAudioRecorder : public IOSAudioRecorder {
 
 - (void)testHardwareChangeOfStoppedSessionFinishesBeforeNextStart
 {
-  XCTSkip(@"Needs the input notified once at a time; see the iOS engine refactor.");
   self.audioEngine.state = AudioEngineStateRunning;
   XCTAssertTrue(_recorder->start().is_ok());
   FakeNativeAudioRecorder *nativeRecorder = self.nativeRecorder;

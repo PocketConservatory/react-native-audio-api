@@ -742,6 +742,9 @@ shouldEngineResumeAfterInterruption(BOOL shouldPlaybackResume, BOOL hasInput, BO
 
 /// @brief The registered input's handler bound to @p notification, or nil without one.
 /// @discussion Run it only after releasing `_engineLock`: the handler calls back into the engine.
+/// Two callers can notify the same build concurrently and the first to return starts it, so the
+/// handler must leave the input's consumers matching the live format by the time any call
+/// returns (`IOSAudioRecorder` serializes its handling).
 // TODO: replace the returned blocks with explicit post-lock effects in the engine refactor.
 - (dispatch_block_t)inputNotificationBlock:(AudioEngineInputNotification)notification
                                      error:(NSError *)error

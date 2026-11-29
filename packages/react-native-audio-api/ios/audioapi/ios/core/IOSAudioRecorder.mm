@@ -144,6 +144,7 @@ void IOSAudioRecorder::handleHardwareChange()
     return;
   }
 
+  std::scoped_lock hardwareChangeLock(hardwareChangeMutex_);
   BOOL formatChanged = NO;
   if (![nativeRecorder_ refreshResolvedInputFormatReturningChanged:&formatChanged]) {
     return;
@@ -215,6 +216,7 @@ Result<NoneType, std::string> IOSAudioRecorder::start()
 
   Result<NoneType, std::string> outputsResult = Ok(None);
   DetachedSideEffects abandoned;
+  std::scoped_lock hardwareChangeLock(hardwareChangeMutex_);
 
   {
     std::scoped_lock startLock(callback_.mutex, file_.mutex, adapter_.mutex);
