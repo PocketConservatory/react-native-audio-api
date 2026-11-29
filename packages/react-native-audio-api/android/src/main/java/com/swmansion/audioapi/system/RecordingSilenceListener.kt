@@ -18,9 +18,12 @@ import java.util.concurrent.Executor
  * id matches [NativeRecorderControl.audioSessionId], read on every callback because a restart
  * reopens the stream with a new id. Without that configuration (a pause or restart has stopped
  * the stream) the recorder's own silencing can't be read, so an interruption in progress is
- * judged by what else holds the input: `ended` is held while another recording configuration is
- * active or the audio mode is a telephony mode (ringing, in a call, call screening), on top of the
- * call-mode rule below.
+ * judged by its cause instead. A cause is seen when, during the interruption, the audio mode is a
+ * telephony mode (ringing, in a call, call screening) or more other clients record than did while
+ * the recorder last captured unsilenced. While the configuration is absent, `ended` is held while
+ * a seen cause is still present, on top of the call-mode rule below. With no cause seen (the
+ * microphone privacy toggle shows none) the silencing stays unknown: `ended` is not emitted, and
+ * [isRecordingSilenced] is false so a manual resume can try the input again.
  *
  * - `began` (`shouldResume: false`) once per interruption, when the configuration becomes
  *   silenced, including one that first appears already silenced.
@@ -63,9 +66,17 @@ class RecordingSilenceListener(
   @Volatile
   private var captureSilenced = false
 
-  /** Another client records while the recorder's own configuration is absent. */
+  /** Active recording configurations other than the recorder's own, at the last callback. */
   @Volatile
-  private var otherCaptureActive = false
+  private var otherCaptureCount = 0
+
+  /** [otherCaptureCount] while the recorder last captured unsilenced outside an interruption. */
+  @Volatile
+  private var baselineOtherCaptureCount = 0
+
+  /** The interruption in progress showed its cause: a telephony mode or a new other client. */
+  @Volatile
+  private var causeSeen = false
 
   /** The recorder's configuration is absent, so its silencing can't be read. */
   @Volatile
@@ -103,15 +114,16 @@ class RecordingSilenceListener(
   }
 
   /**
-   * True while the active recorder's capture is silenced, or its `ended` is still held by a call
-   * that started after `began`. Tracked only while observation is enabled; always false below
-   * API 29. Callable from any thread.
+   * True while the active recorder's capture is silenced, its `ended` is still held, or its stream
+   * is stopped while a cause is present (a telephony mode or a new other client), so a recording
+   * paused before a call is refused a resume during it. Tracked only while observation is enabled;
+   * always false below API 29. Callable from any thread.
    */
   fun isRecordingSilenced(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || NativeRecorderControl.audioSessionId() == 0) {
       return false
     }
-    return captureSilenced || isEndedHeld()
+    return captureSilenced || isEndedHeld() || (captureUnobserved && isCausePresent(currentMode()))
   }
 
   @RequiresApi(Build.VERSION_CODES.Q)
@@ -144,7 +156,10 @@ class RecordingSilenceListener(
     }
     val config = configs.firstOrNull { it.clientAudioSessionId == sessionId }
     captureUnobserved = config == null
-    otherCaptureActive = config == null && configs.isNotEmpty()
+    otherCaptureCount = configs.count { it.clientAudioSessionId != sessionId }
+    if (config != null && !config.isClientSilenced && modeAtBegan == null) {
+      baselineOtherCaptureCount = otherCaptureCount
+    }
     if (config == null) {
       captureSilenced = false
       tryEmitEnded()
@@ -158,13 +173,15 @@ class RecordingSilenceListener(
         modeAtBegan = currentMode()
         emit(began = true)
       }
+      noteCause()
     } else {
       tryEmitEnded()
     }
   }
 
   private fun tryEmitEnded() {
-    if (modeAtBegan == null || captureSilenced) {
+    noteCause()
+    if (modeAtBegan == null || captureSilenced || isSilencingUnknown()) {
       stopAwaitingCallEnd()
       return
     }
@@ -174,6 +191,7 @@ class RecordingSilenceListener(
     }
     stopAwaitingCallEnd()
     modeAtBegan = null
+    causeSeen = false
     emit(began = false)
   }
 
@@ -182,7 +200,7 @@ class RecordingSilenceListener(
     modeAtBegan = null
     captureSilenced = false
     captureUnobserved = false
-    otherCaptureActive = false
+    causeSeen = false
   }
 
   private fun startAwaitingCallEnd() {
@@ -231,11 +249,23 @@ class RecordingSilenceListener(
   private fun isEndedHeld(): Boolean {
     val began = modeAtBegan ?: return false
     val mode = currentMode()
-    if (captureUnobserved && (otherCaptureActive || isTelephonyMode(mode))) {
+    if (captureUnobserved && causeSeen && isCausePresent(mode)) {
       return true
     }
     return isCallMode(mode) && mode != began
   }
+
+  private fun noteCause() {
+    if (modeAtBegan != null && isCausePresent(currentMode())) {
+      causeSeen = true
+    }
+  }
+
+  private fun isCausePresent(mode: Int): Boolean =
+    isTelephonyMode(mode) || otherCaptureCount > baselineOtherCaptureCount
+
+  /** The stream is stopped and the interruption never showed a cause, so its end can't be seen. */
+  private fun isSilencingUnknown(): Boolean = captureUnobserved && !causeSeen
 
   /** Modes only telephony sets, so they never come from the app's own communication session. */
   private fun isTelephonyMode(mode: Int): Boolean =
