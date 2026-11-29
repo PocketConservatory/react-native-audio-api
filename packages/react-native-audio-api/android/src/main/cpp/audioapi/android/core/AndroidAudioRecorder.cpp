@@ -80,12 +80,16 @@ Result<NoneType, std::string> AndroidAudioRecorder::openAudioStream() {
     closeStream();
   }
 
+  // RecordingSilenceListener learns that the system silenced this capture (another client took
+  // the microphone) from the AudioRecordingConfiguration it matches by session id, so the stream
+  // opens Shared with an allocated id.
   oboe::AudioStreamBuilder builder;
-  builder.setSharingMode(oboe::SharingMode::Exclusive)
+  builder.setSharingMode(oboe::SharingMode::Shared)
       ->setDirection(oboe::Direction::Input)
       ->setFormat(oboe::AudioFormat::Float)
       ->setFormatConversionAllowed(true)
       ->setPerformanceMode(oboe::PerformanceMode::None)
+      ->setSessionId(oboe::SessionId::Allocate)
       ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
       ->setDataCallback(shared_from_this())
       ->setErrorCallback(shared_from_this());
@@ -175,6 +179,7 @@ Result<NoneType, std::string> AndroidAudioRecorder::start() {
 
     // Ended like stop(): the stream opened for this start would otherwise stay open until the
     // next one.
+    publishAudioSessionId(0);
     route_ = nullptr;
     closeStream();
     abandoned = detachSideEffects();
@@ -215,6 +220,11 @@ Result<NoneType, std::string> AndroidAudioRecorder::startCapture(
     return outputsResult;
   }
 
+  // Published before the stream starts, so a recording configuration that appears already
+  // silenced can be matched. A restart replaces the previous stream's id only here, so observers
+  // never see the session end in between.
+  publishAudioSessionId(std::max(static_cast<int32_t>(mStream_->getSessionId()), 0));
+
   if (targetState == RecorderState::Recording) {
     auto result = mStream_->requestStart();
 
@@ -249,6 +259,7 @@ Result<FileInfo, std::string> AndroidAudioRecorder::stop() {
     }
 
     state_.store(RecorderState::Idle, std::memory_order_release);
+    publishAudioSessionId(0);
     route_ = nullptr;
     lastCallbackFrameCount_.store(0, std::memory_order_release);
 
@@ -366,6 +377,7 @@ bool AndroidAudioRecorder::isIdle() const {
 void AndroidAudioRecorder::cleanup() {
   std::scoped_lock streamLock(streamMutex_);
   state_.store(RecorderState::Idle, std::memory_order_release);
+  publishAudioSessionId(0);
   route_ = nullptr;
   closeStream();
 }

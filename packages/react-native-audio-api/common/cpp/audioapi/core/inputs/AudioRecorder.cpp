@@ -448,6 +448,14 @@ RecorderState AudioRecorder::getState() const {
   return isPaused() ? RecorderState::Paused : RecorderState::Recording;
 }
 
+std::weak_ptr<const std::atomic<int32_t>> AudioRecorder::audioSessionIdSource() const {
+  return audioSessionId_;
+}
+
+void AudioRecorder::publishAudioSessionId(int32_t sessionId) {
+  audioSessionId_->store(sessionId, std::memory_order_release);
+}
+
 bool AudioRecorder::usesCallback() const {
   return callback_.isActive();
 }

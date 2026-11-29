@@ -2,10 +2,13 @@
 #include <audioapi/core/inputs/AudioRecorder.h>
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using namespace audioapi;
@@ -34,9 +37,32 @@ class FakeAudioRecorder : public AudioRecorder {
   std::atomic<int> stopCount{0};
   std::optional<std::string> resumeError;
 
+  // Mirrors AndroidAudioRecorder: the id is published before the stream starts and
+  // cleared when the start fails or the session stops.
+  int32_t streamSessionId = 0;
+  bool failStart = false;
+  std::function<void()> onStreamStarting;
+  std::thread::id *destroyedOn = nullptr;
+
+  ~FakeAudioRecorder() override {
+    if (destroyedOn != nullptr) {
+      *destroyedOn = std::this_thread::get_id();
+    }
+  }
+
+  using AudioRecorder::publishAudioSessionId;
+
   Result<NoneType, std::string> start() override {
     if (state_ != RecorderState::Idle) {
       return Err(std::string("Recorder is already recording"));
+    }
+    publishAudioSessionId(streamSessionId);
+    if (onStreamStarting) {
+      onStreamStarting();
+    }
+    if (failStart) {
+      publishAudioSessionId(0);
+      return Err(std::string("Failed to start stream"));
     }
     state_ = RecorderState::Recording;
     return Ok(None);
@@ -48,6 +74,7 @@ class FakeAudioRecorder : public AudioRecorder {
     if (state_.exchange(RecorderState::Idle) == RecorderState::Idle) {
       return Err(std::string("Recorder is not in recording state."));
     }
+    publishAudioSessionId(0);
     stopCount += 1;
     return Ok(FileInfo{.paths = stopPaths, .size = 1.5, .duration = 10.0});
   }
@@ -385,6 +412,110 @@ TEST(ActiveRecorderHandleTest, ConcurrentTryStartAdmitsOnlyOneRecorder) {
     trySecond.join();
 
     EXPECT_EQ(successes.load(), 1) << "iteration " << iteration;
+  }
+}
+
+TEST(ActiveRecorderHandleTest, SessionIdIsReadableWhileTryStartIsStarting) {
+  auto handleOwner = ActiveRecorderHandleTestPeer::createHandle();
+  ActiveRecorderHandle &handle = *handleOwner;
+  auto recorder = std::make_shared<FakeAudioRecorder>();
+  recorder->streamSessionId = 42;
+  int32_t idSeenWhileStarting = 0;
+  // The slot is assigned only after start() returns; an observer reacting to the stream
+  // starting must already find its id.
+  recorder->onStreamStarting = [&] {
+    idSeenWhileStarting = handle.audioSessionId();
+  };
+
+  ASSERT_TRUE(handle.tryStart(recorder).is_ok());
+  EXPECT_EQ(idSeenWhileStarting, 42);
+  EXPECT_EQ(handle.audioSessionId(), 42);
+
+  ASSERT_TRUE(handle.stopAndReturnInfo().is_ok());
+  EXPECT_EQ(handle.audioSessionId(), 0);
+}
+
+TEST(ActiveRecorderHandleTest, SessionIdReadDoesNotWaitOnTheHandleMutex) {
+  auto handleOwner = ActiveRecorderHandleTestPeer::createHandle();
+  ActiveRecorderHandle &handle = *handleOwner;
+  auto recorder = std::make_shared<FakeAudioRecorder>();
+  recorder->streamSessionId = 7;
+  int32_t idSeenFromAnotherThread = 0;
+  // tryStart() holds the handle mutex across start(); a reader on another thread (the
+  // Android main looper) must not block on it.
+  recorder->onStreamStarting = [&] {
+    std::thread reader([&] { idSeenFromAnotherThread = handle.audioSessionId(); });
+    reader.join();
+  };
+
+  ASSERT_TRUE(handle.tryStart(recorder).is_ok());
+  EXPECT_EQ(idSeenFromAnotherThread, 7);
+}
+
+TEST(ActiveRecorderHandleTest, FailedTryStartRestoresThePreviousSessionSource) {
+  auto handleOwner = ActiveRecorderHandleTestPeer::createHandle();
+  ActiveRecorderHandle &handle = *handleOwner;
+  auto current = std::make_shared<FakeAudioRecorder>();
+  current->streamSessionId = 5;
+  ASSERT_TRUE(handle.tryStart(current).is_ok());
+  current->stop();
+
+  auto failing = std::make_shared<FakeAudioRecorder>();
+  failing->streamSessionId = 9;
+  failing->failStart = true;
+  ASSERT_TRUE(handle.tryStart(failing).is_err());
+  // A failed candidate that still reports an id must not stay the source.
+  failing->publishAudioSessionId(9);
+  EXPECT_EQ(handle.audioSessionId(), 0);
+
+  current->streamSessionId = 6;
+  ASSERT_TRUE(handle.tryStart(current).is_ok());
+  EXPECT_EQ(handle.audioSessionId(), 6);
+}
+
+TEST(ActiveRecorderHandleTest, ExpiredRecorderReportsNoSessionId) {
+  auto handleOwner = ActiveRecorderHandleTestPeer::createHandle();
+  ActiveRecorderHandle &handle = *handleOwner;
+  {
+    auto expired = std::make_shared<FakeAudioRecorder>();
+    expired->streamSessionId = 3;
+    ASSERT_TRUE(handle.tryStart(expired).is_ok());
+    EXPECT_EQ(handle.audioSessionId(), 3);
+  }
+
+  EXPECT_EQ(handle.audioSessionId(), 0);
+}
+
+TEST(ActiveRecorderHandleTest, SessionIdReadNeverRunsTheRecorderDestructor) {
+  // The Android main thread polls the id; if a read owned the recorder while JS dropped its
+  // last reference, the recorder's stop and stream close would run on that thread.
+  for (int iteration = 0; iteration < RACE_TEST_ITERATIONS; ++iteration) {
+    auto handleOwner = ActiveRecorderHandleTestPeer::createHandle();
+    ActiveRecorderHandle &handle = *handleOwner;
+    std::thread::id destroyedOn;
+    auto recorder = std::make_shared<FakeAudioRecorder>();
+    recorder->streamSessionId = 4;
+    recorder->destroyedOn = &destroyedOn;
+    ASSERT_TRUE(handle.tryStart(recorder).is_ok());
+
+    std::atomic<bool> reading{true};
+    std::atomic<bool> readerStarted{false};
+    std::thread reader([&] {
+      while (reading.load()) {
+        std::ignore = handle.audioSessionId();
+        readerStarted.store(true);
+      }
+    });
+    while (!readerStarted.load()) {
+      std::this_thread::yield();
+    }
+
+    recorder.reset();
+    reading.store(false);
+    reader.join();
+
+    EXPECT_EQ(destroyedOn, std::this_thread::get_id());
+    EXPECT_EQ(handle.audioSessionId(), 0);
   }
 }
 

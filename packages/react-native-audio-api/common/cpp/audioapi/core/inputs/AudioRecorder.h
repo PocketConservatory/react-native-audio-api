@@ -86,6 +86,12 @@ class AudioRecorder {
   /// idle.
   [[nodiscard]] double getInputLatency() const;
 
+  /// @brief The cell holding the platform audio session id of the input stream this recorder is
+  /// starting or holds for an active session, or 0 when there is none or the platform has no such
+  /// id. Lock-free to read from any thread; the weak pointer lets a reader that must not own the
+  /// recorder read it.
+  [[nodiscard]] std::weak_ptr<const std::atomic<int32_t>> audioSessionIdSource() const;
+
  protected:
   /// @brief Lifecycle of one recorder output: the file writer, the JS callback, or the adapter
   /// node.
@@ -166,6 +172,9 @@ class AudioRecorder {
   /// The caller must hold every output's mutex.
   Result<NoneType, std::string> reprepareOutputs(const StreamFormat &format);
 
+  /// Publishes the id in the audioSessionIdSource() cell; 0 clears it.
+  void publishAudioSessionId(int32_t sessionId);
+
   /// Delivers @p message to the JS error callback, if one is registered.
   void reportError(const std::string &message);
 
@@ -200,6 +209,10 @@ class AudioRecorder {
   std::atomic<float> streamSampleRate_{0.0F};
 
  private:
+  /// Shared so ActiveRecorderHandle can read the id without owning the recorder.
+  const std::shared_ptr<std::atomic<int32_t>> audioSessionId_ =
+      std::make_shared<std::atomic<int32_t>>(0);
+
   /// The caller must hold callback_.mutex. A callback already prepared is flushed and torn
   /// down first.
   Result<NoneType, std::string> prepareCallback(const StreamFormat &format);
