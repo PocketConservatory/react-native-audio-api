@@ -279,13 +279,16 @@ Result<FileInfo, std::string> AndroidAudioRecorder::stop() {
 /// Control lane, or any thread holding the ActiveRecorderHandle mutex.
 void AndroidAudioRecorder::pause() {
   std::scoped_lock streamLock(streamMutex_);
-  if (!isStreamRecording()) {
+  // Published first, so a callback that runs before the stream settles drops its frames.
+  if (!markPaused()) {
     return;
   }
 
-  // Published first, so a callback that runs before the stream settles drops its frames.
-  state_.store(RecorderState::Paused, std::memory_order_release);
-  mStream_->stop();
+  // No stream while restartCapture() reopens it; it opens the new one stopped for a paused
+  // session.
+  if (mStream_ != nullptr) {
+    mStream_->stop();
+  }
 }
 
 /// @brief Resumes the audio recording stream if it was previously paused.
@@ -296,17 +299,15 @@ Result<NoneType, std::string> AndroidAudioRecorder::resume() {
     return Ok(None);
   }
 
-  // The restart brings the session back paused, so this resume would be lost.
-  if (mStream_ == nullptr) {
-    return Err(std::string("Cannot resume while the input stream is restarting"));
+  // No stream while restartCapture() reopens it; it starts the new one for a recording session.
+  if (mStream_ != nullptr) {
+    auto result = mStream_->start();
+    if (result != oboe::Result::OK) {
+      return Err("Failed to resume stream: " + std::string(oboe::convertToText(result)));
+    }
   }
 
-  auto result = mStream_->start();
-  if (result != oboe::Result::OK) {
-    return Err("Failed to resume stream: " + std::string(oboe::convertToText(result)));
-  }
-
-  state_.store(RecorderState::Recording, std::memory_order_release);
+  markResumed();
   return Ok(None);
 }
 
@@ -323,10 +324,6 @@ oboe::DataCallbackResult AndroidAudioRecorder::onAudioReady(
     oboe::AudioStream *oboeStream,
     void *audioData,
     int32_t numFrames) {
-  if (isPaused()) {
-    return oboe::DataCallbackResult::Continue;
-  }
-
   const auto frames = static_cast<size_t>(numFrames);
   if (audioData == nullptr || numFrames <= 0 || frames > planarInput_.getSize()) {
     return oboe::DataCallbackResult::Continue;
@@ -396,7 +393,6 @@ Result<NoneType, std::string> AndroidAudioRecorder::rerouteInput() {
 
 Result<NoneType, std::string> AndroidAudioRecorder::restartCapture() {
   std::optional<StreamFormat> previousFormat;
-  RecorderState stateToRestore = RecorderState::Idle;
 
   {
     std::scoped_lock streamLock(streamMutex_);
@@ -410,7 +406,6 @@ Result<NoneType, std::string> AndroidAudioRecorder::restartCapture() {
     if (formatResult.is_ok()) {
       previousFormat = formatResult.unwrap();
     }
-    stateToRestore = state_.load(std::memory_order_acquire);
     closeStream();
     route_ = nullptr;
   }
@@ -436,7 +431,8 @@ Result<NoneType, std::string> AndroidAudioRecorder::restartCapture() {
     }
 
     route_ = std::move(route);
-    result = startCapture(previousFormat, stateToRestore);
+    // Read now, not when the old stream closed: a pause or resume made during the restart holds.
+    result = startCapture(previousFormat, state_.load(std::memory_order_acquire));
   }
 
   if (!result.is_ok()) {

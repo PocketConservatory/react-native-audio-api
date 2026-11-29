@@ -344,12 +344,13 @@ Result<FileInfo, std::string> IOSAudioRecorder::stop()
 
 void IOSAudioRecorder::pause()
 {
-  if (!isRecording()) {
+  // Not isRecording(): a pause made while an interruption stops the engine must hold once the
+  // engine comes back.
+  if (!markPaused()) {
     return;
   }
 
   [nativeRecorder_ pause];
-  state_.store(RecorderState::Paused, std::memory_order_release);
 }
 
 Result<NoneType, std::string> IOSAudioRecorder::rerouteInput()
@@ -370,7 +371,8 @@ Result<NoneType, std::string> IOSAudioRecorder::resume()
         [[AudioAPIError describe:resumeError] UTF8String]);
   }
 
-  state_.store(RecorderState::Recording, std::memory_order_release);
+  // Not a plain store, so a stop made meanwhile is never overwritten.
+  markResumed();
   handleHardwareChange();
   return Ok(None);
 }
