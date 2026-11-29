@@ -22,8 +22,10 @@ import java.util.concurrent.Executor
  * telephony mode (ringing, in a call, call screening) or more other clients record than did while
  * the recorder last captured unsilenced. While the configuration is absent, `ended` is held while
  * a seen cause is still present, on top of the call-mode rule below. With no cause seen (the
- * microphone privacy toggle shows none) the silencing stays unknown: `ended` is not emitted, and
- * [isRecordingSilenced] is false so a manual resume can try the input again.
+ * microphone privacy toggle shows none) the silencing stays unknown: `ended` is not emitted, the
+ * mode is still watched so a call that starts later becomes the cause, and [isRecordingSilenced]
+ * is false so a manual resume can try the input again; a stream that returns silenced then starts
+ * a new interruption.
  *
  * - `began` (`shouldResume: false`) once per interruption, when the configuration becomes
  *   silenced, including one that first appears already silenced.
@@ -155,6 +157,11 @@ class RecordingSilenceListener(
       return
     }
     val config = configs.firstOrNull { it.clientAudioSessionId == sessionId }
+    // An interruption whose cause never showed can't be ended; a stream that returns silenced
+    // (a manual resume) starts a new one, so `began` is emitted again.
+    if (captureUnobserved && !causeSeen && config?.isClientSilenced == true) {
+      modeAtBegan = null
+    }
     captureUnobserved = config == null
     otherCaptureCount = configs.count { it.clientAudioSessionId != sessionId }
     if (config != null && !config.isClientSilenced && modeAtBegan == null) {
@@ -181,8 +188,14 @@ class RecordingSilenceListener(
 
   private fun tryEmitEnded() {
     noteCause()
-    if (modeAtBegan == null || captureSilenced || isSilencingUnknown()) {
+    if (modeAtBegan == null || captureSilenced) {
       stopAwaitingCallEnd()
+      return
+    }
+    // Telephony adds no recording configuration, so only the mode listener sees a call that starts
+    // after the stream stopped.
+    if (isSilencingUnknown()) {
+      startAwaitingCallEnd()
       return
     }
     if (isEndedHeld()) {
@@ -201,6 +214,7 @@ class RecordingSilenceListener(
     captureSilenced = false
     captureUnobserved = false
     causeSeen = false
+    baselineOtherCaptureCount = 0
   }
 
   private fun startAwaitingCallEnd() {
