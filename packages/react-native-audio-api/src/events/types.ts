@@ -71,6 +71,21 @@ export interface OnAudioReadyEventType {
    * relative to the start of the recording session.
    */
   when: number;
+
+  /**
+   * When the first frame of this buffer was captured, in seconds on the
+   * platform's monotonic clock: `CLOCK_MONOTONIC` on Android, mach host time on
+   * iOS. Unlike `when`, it lines up with other timestamps on that clock, and it
+   * skips ahead over frames dropped before they reached the callback.
+   */
+  captureTime: number;
+
+  /**
+   * Where `captureTime` came from: `'platform'` when the audio system timed the
+   * captured frames, `'fallback'` when it was estimated from when the input
+   * callback ran.
+   */
+  captureTimeSource: 'platform' | 'fallback';
 }
 
 interface AudioAPIEvents {

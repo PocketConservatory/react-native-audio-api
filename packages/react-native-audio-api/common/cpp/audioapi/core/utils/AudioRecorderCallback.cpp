@@ -6,6 +6,7 @@
 #include <audioapi/utils/CircularArray.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -52,6 +53,9 @@ Result<NoneType, std::string> AudioRecorderCallback::prepare(const StreamFormat 
 Result<NoneType, std::string> AudioRecorderCallback::prepareConversion(
     const StreamFormat &streamFormat) {
   streamLayout_ = streamFormat.layout;
+  captureMarks_.clear();
+  inputFramesConverted_ = 0;
+  streamFramesEmitted_ = 0;
 
   if (streamLayout_.sampleRate <= 0 || streamLayout_.channelCount <= 0 ||
       streamFormat.maxFramesPerBuffer == 0) {
@@ -128,15 +132,34 @@ Result<NoneType, std::string> AudioRecorderCallback::consume(
   const auto frameCount = static_cast<int>(numFrames);
 
   // Without conversion the stream already matches what JS asked for.
-  auto pushed = resampler_ == nullptr && remixedChunk_ == nullptr
-      ? pushChannels(frames, 0, frameCount)
-      : convertAndPushChunks(frames, frameCount);
+  Result<NoneType, std::string> pushed = Ok(None);
+  if (resampler_ == nullptr && remixedChunk_ == nullptr) {
+    pushed = pushChannels(frames, 0, frameCount);
+    if (pushed.is_ok()) {
+      inputFramesConverted_ += frameCount;
+    }
+  } else {
+    pushed = convertAndPushChunks(frames, frameCount);
+  }
 
   // Even after a failed push: emitting is what frees the ring for the next write.
   if (circularBuffer_[0]->getNumberOfAvailableFrames() >= bufferLength_) {
     emitAudioData();
   }
   return pushed;
+}
+
+Result<NoneType, std::string> AudioRecorderCallback::consumeCaptured(
+    const AudioBuffer &frames,
+    size_t numFrames,
+    CaptureTime time) {
+  // A buffer none of whose frames got in leaves its mark to be replaced by the next one's.
+  if (!captureMarks_.empty() && captureMarks_.back().inputFrame == inputFramesConverted_) {
+    captureMarks_.back().time = time;
+  } else {
+    captureMarks_.push_back({.inputFrame = inputFramesConverted_, .time = time});
+  }
+  return consume(frames, numFrames);
 }
 
 /// r8brain is built for a bounded input block, so the frames are fed through one chunk at a
@@ -165,11 +188,18 @@ Result<NoneType, std::string> AudioRecorderCallback::convertAndPushChunks(
       if (producedFrames > 0) {
         pushed = pushChannels(*resamplerOutput_, 0, producedFrames);
       }
+      if (pushed.is_err()) {
+        // The resampler took the chunk but the ring lost its output. Counting only the input the
+        // ring got keeps later output frames lined up with their input frames.
+        inputFramesConverted_ += chunkFrames -
+            static_cast<double>(producedFrames) * streamLayout_.sampleRate / sampleRate_;
+      }
     }
     if (pushed.is_err()) {
       return pushed;
     }
 
+    inputFramesConverted_ += chunkFrames;
     consumed += chunkFrames;
   }
   return Ok(None);
@@ -191,18 +221,45 @@ void AudioRecorderCallback::emitAudioData(bool flush) {
       circularBuffer_[i]->pop_front(*buffer->getChannel(i), sizeLimit);
     }
 
-    invokeCallback(buffer, static_cast<int>(sizeLimit));
+    const CaptureTime time = captureTimeOfOutputFrame(streamFramesEmitted_);
+    streamFramesEmitted_ += static_cast<int64_t>(sizeLimit);
+    invokeCallback(buffer, static_cast<int>(sizeLimit), time);
   }
+}
+
+/// r8brain's CDSPResampler consumes its integer filter delay (getLatency() is 0), so output frame k
+/// lines up with input frame k * inRate / outRate, give or take its fractional latency of under one
+/// output frame.
+CaptureTime AudioRecorderCallback::captureTimeOfOutputFrame(int64_t outputFrame) {
+  const double inputRate = streamLayout_.sampleRate;
+  const double inputFrame = static_cast<double>(outputFrame) * inputRate / sampleRate_;
+
+  while (captureMarks_.size() > 1 && captureMarks_[1].inputFrame <= inputFrame) {
+    captureMarks_.pop_front();
+  }
+  if (captureMarks_.empty()) {
+    return {};
+  }
+
+  const auto &mark = captureMarks_.front();
+  constexpr double NANOSECONDS_PER_SECOND = 1e9;
+  const auto offsetNs =
+      std::llround((inputFrame - mark.inputFrame) * NANOSECONDS_PER_SECOND / inputRate);
+  return {.timeNs = mark.time.timeNs + offsetNs, .source = mark.time.source};
 }
 
 void AudioRecorderCallback::invokeCallback(
     const std::shared_ptr<AudioBuffer> &buffer,
-    int numFrames) {
+    int numFrames,
+    CaptureTime time) {
+  constexpr double NANOSECONDS_PER_SECOND = 1e9;
   audioReadyEvent_.dispatch(
       AudioReadyPayload{
           .buffer = std::make_shared<AudioBufferHostObject>(buffer),
           .numFrames = numFrames,
-          .when = static_cast<double>(framesEmitted_) / sampleRate_});
+          .when = static_cast<double>(framesEmitted_) / sampleRate_,
+          .captureTime = static_cast<double>(time.timeNs) / NANOSECONDS_PER_SECOND,
+          .captureTimeSource = time.source});
   framesEmitted_ += numFrames;
 }
 
