@@ -232,13 +232,12 @@ class BluetoothScoLink(
       return false
     }
 
-    // A route that was already on the headset reports no change, so the wait is what sees it up.
-    synchronized(linkLock) {
-      if (started) {
-        connected = true
-      }
+    // A route that was already on the headset reports no change, so the link is marked up here.
+    // Read again under the lock: a loss reported after the wait would otherwise be overwritten.
+    return synchronized(linkLock) {
+      connected = started && isConnected()
+      connected
     }
-    return true
   }
 
   /** Releases a link this instance started; does nothing otherwise. */
