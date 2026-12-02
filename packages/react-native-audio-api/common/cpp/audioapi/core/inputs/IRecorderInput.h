@@ -50,6 +50,13 @@ class IRecorderInput {
 
   [[nodiscard]] virtual Result<StreamFormat, std::string> getCurrentFormat() const = 0;
   [[nodiscard]] virtual bool isRunning() const = 0;
+
+  /// Whether the system silences this capture for someone else (a call, another recorder, the mic
+  /// privacy toggle). Only a started stream is reported to have its silencing end, so the recorder
+  /// keeps a paused input started meanwhile. Any thread; never blocks.
+  [[nodiscard]] virtual bool isSilencedBySystem() const {
+    return false;
+  }
   [[nodiscard]] virtual double latency(double callbackSeconds) const = 0;
 };
 

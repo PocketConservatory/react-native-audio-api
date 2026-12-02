@@ -233,6 +233,10 @@ bool AndroidRecorderInput::isRunning() const {
   return isStarted_.load(std::memory_order_acquire);
 }
 
+bool AndroidRecorderInput::isSilencedBySystem() const {
+  return NativeRecorderControl::isCaptureSilenced();
+}
+
 double AndroidRecorderInput::latency(double callbackSeconds) const {
   std::scoped_lock streamLock(streamMutex_);
 

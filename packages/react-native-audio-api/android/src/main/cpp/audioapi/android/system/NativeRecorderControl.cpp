@@ -8,6 +8,7 @@
 namespace audioapi {
 
 std::atomic<int32_t> NativeRecorderControl::captureSessionId_{0};
+std::atomic<bool> NativeRecorderControl::isCaptureSilenced_{false};
 
 namespace {
 
@@ -24,6 +25,8 @@ void NativeRecorderControl::registerNatives() {
       makeNativeMethod("resumeActiveRecording", NativeRecorderControl::resumeActiveRecording),
       makeNativeMethod("currentRecorderState", NativeRecorderControl::currentRecorderState),
       makeNativeMethod("activeCaptureSessionId", NativeRecorderControl::activeCaptureSessionId),
+      makeNativeMethod("publishCaptureSilenced", NativeRecorderControl::publishCaptureSilenced),
+      makeNativeMethod("onCaptureSilencingEnded", NativeRecorderControl::onCaptureSilencingEnded),
   });
 }
 
@@ -47,6 +50,20 @@ jint NativeRecorderControl::activeCaptureSessionId(jni::alias_ref<jni::JClass> /
   return captureSessionId_.load(std::memory_order_acquire);
 }
 
+void NativeRecorderControl::publishCaptureSilenced(
+    jni::alias_ref<jni::JClass> /*clazz*/,
+    jboolean isSilenced) {
+  isCaptureSilenced_.store(isSilenced != JNI_FALSE, std::memory_order_release);
+}
+
+void NativeRecorderControl::onCaptureSilencingEnded(jni::alias_ref<jni::JClass> /*clazz*/) {
+  ActiveRecorderHandle::global().onInputSilencingChanged();
+}
+
+bool NativeRecorderControl::isCaptureSilenced() {
+  return isCaptureSilenced_.load(std::memory_order_acquire);
+}
+
 int32_t NativeRecorderControl::publishCaptureSession(oboe::SessionId sessionId) {
   const int32_t published = std::max(static_cast<int32_t>(sessionId), 0);
   captureSessionId_.store(published, std::memory_order_release);
@@ -55,7 +72,9 @@ int32_t NativeRecorderControl::publishCaptureSession(oboe::SessionId sessionId) 
 
 void NativeRecorderControl::clearCaptureSession(int32_t sessionId) {
   if (sessionId != 0) {
-    captureSessionId_.compare_exchange_strong(sessionId, 0, std::memory_order_acq_rel);
+    if (captureSessionId_.compare_exchange_strong(sessionId, 0, std::memory_order_acq_rel)) {
+      isCaptureSilenced_.store(false, std::memory_order_release);
+    }
   }
 }
 
