@@ -272,6 +272,13 @@ class AudioInputRouter(
     bluetoothScoLink.tearDown()
   }
 
+  /** Lets the platform pick the output again once an output device comes or goes. */
+  fun followOutputDevicesChanged(devices: Array<out AudioDeviceInfo>) {
+    if (devices.any { it.isSink }) {
+      bluetoothScoLink.clearRestorePin()
+    }
+  }
+
   /** Tears down any routing still up, for when the module goes away mid-recording. */
   fun cleanup() {
     bluetoothScoLink.stopObserving()
