@@ -214,6 +214,32 @@ TEST_P(AudioRecorderCallbackTest, ThePartialBufferFlushedOnCloseIsTimedFromItsFi
       1.0 / GetParam().input);
 }
 
+TEST_F(AudioRecorderCallbackTest, OutputTheRingLostDoesNotShiftTheFramesAfterIt) {
+  makeCallback(16000);
+  prepare(48000);
+  // One buffer whose resampled output outgrows the ring part way through: the chunk that overflows
+  // has its output lost after the resampler took it in, and the rest of the buffer is dropped.
+  AudioBuffer oversized(60000, 1, 48000);
+  EXPECT_TRUE(callback_
+                  ->consumeCaptured(
+                      oversized, 60000, {.timeNs = T0_NS, .source = CaptureTimeSource::Platform})
+                  .is_err());
+  emitted_.clear();
+
+  constexpr int64_t IMPULSE_FRAME = 1000;
+  constexpr int64_t RESUMED_NS = T0_NS + 60 * NS_PER_SECOND;
+  for (int64_t start = 0; start < 20 * 480; start += 480) {
+    feed(480, inputFrameTime(RESUMED_NS, start), IMPULSE_FRAME - start);
+  }
+  ASSERT_TRUE(callback_->close().is_ok());
+
+  const auto [payload, frame] = loudestFrame(emitted_);
+  const double emittedAt = emitted_[payload].captureTime + frame / 16000.0;
+  // Within the output frame the impulse falls in; miscounting the lost output moves it by tens of
+  // milliseconds.
+  EXPECT_NEAR(emittedAt, inputFrameSeconds(RESUMED_NS, IMPULSE_FRAME), 1.0 / 16000);
+}
+
 TEST_F(AudioRecorderCallbackTest, WithoutResamplingEveryBufferIsTimedExactly) {
   makeCallback(48000);
   prepare(48000);

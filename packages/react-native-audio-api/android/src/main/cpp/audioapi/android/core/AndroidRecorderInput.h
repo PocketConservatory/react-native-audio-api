@@ -64,6 +64,9 @@ class AndroidRecorderInput final : public IRecorderInput,
   Result<std::shared_ptr<oboe::AudioStream>, std::string> openStream(int32_t deviceId);
   /// Opens a new epoch for a start or resume, before the stream is asked to run.
   void beginRun();
+  /// The stream position of the first of the @p numFrames frames a callback delivers, -1 when
+  /// the stream has no AAudio counter to read it from. Audio thread.
+  [[nodiscard]] int64_t firstFramePosition(oboe::AudioStream &stream, int32_t numFrames) const;
 
   const AudioRecorderOptions::AndroidInputPreset inputPreset_;
 
@@ -82,6 +85,10 @@ class AndroidRecorderInput final : public IRecorderInput,
   std::shared_ptr<RecorderInputGate> gate_;
   AudioBuffer planarInput_;
   int channelCount_ = 0;
+  /// AAudioStream_getFramesRead, or null when the stream is not AAudio.
+  int64_t (*aaudioGetFramesRead_)(void *aaudioStream) = nullptr;
+  /// The stream's rate over its AAudio stream's, as Oboe scales positions when it converts rates.
+  double aaudioRateScale_ = 1.0;
 
   /// Written on the control thread only, which reads stream_ without it. Guards stream_ for the
   /// getters and the error thread, which read it off the control thread, and keeps them from
@@ -96,17 +103,14 @@ class AndroidRecorderInput final : public IRecorderInput,
   std::atomic<bool> isStarted_{false};
 
   /// Bumped by open(), start() and resume(), each of which begins a run whose positions an anchor
-  /// of another run must not resolve. Stamped by the data callback.
+  /// of another run must not resolve. Written under streamMutex_ together with startedAtNs_, so an
+  /// anchor never pairs one run's epoch with another's start; read unlocked by the data callback.
   std::atomic<uint32_t> epoch_{0};
-  /// CLOCK_MONOTONIC when the current run was requested to start. Published by the epoch_ bump.
-  std::atomic<int64_t> startedAtNs_{0};
-  /// Latched when the open stream cannot report timestamps (OpenSL ES); reset by open().
-  std::atomic<bool> isTimestampUnsupported_{false};
-#ifndef NDEBUG
-  /// Callbacks after a start whose getFramesRead() is still to be logged, for checking on a device
-  /// whether it counts the buffer being delivered.
-  std::atomic<int> framesReadLogsLeft_{0};
-#endif
+  /// CLOCK_MONOTONIC when the current run was requested to start. Guarded by streamMutex_.
+  int64_t startedAtNs_ = 0;
+  /// Latched when the open stream cannot report timestamps (OpenSL ES); reset by open(). Guarded
+  /// by streamMutex_.
+  bool isTimestampUnsupported_ = false;
 };
 
 } // namespace audioapi
