@@ -37,9 +37,20 @@ class BluetoothScoLink(
    * Whether the link came up since [started] was set. A loss is only reported for a link that
    * was up, so a headset the platform keeps refusing is retried once per connection, not on
    * every refusal.
+   *
+   * Media playback follows it: while the link is up the headset can't play media (Android
+   * suspends A2DP), so output is pinned to the link's own output until it goes down.
    */
   @Volatile
   private var connected = false
+    set(value) {
+      field = value
+      NativeOutputRouting.pinOutputDevice(if (value) scoOutputDeviceId() else null)
+    }
+
+  /** The mic [bringUp] last brought the link up for; picks the matching output before Android 12. */
+  @Volatile
+  private var headsetMicAddress: String? = null
 
   /** Runs when the link drops while [started]; see [startObserving]. */
   private var onLinkLost: (() -> Unit)? = null
@@ -128,6 +139,7 @@ class BluetoothScoLink(
    */
   @RequiresApi(Build.VERSION_CODES.M)
   fun bringUp(headsetMic: AudioDeviceInfo): Boolean {
+    headsetMicAddress = headsetMic.address
     connected = start(headsetMic) && awaitConnected()
     return connected
   }
@@ -181,6 +193,19 @@ class BluetoothScoLink(
 
     started = true
     return true
+  }
+
+  /** The output of the link [connected] reports, null when the platform does not list one. */
+  private fun scoOutputDeviceId(): Int? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      return audioManager.communicationDevice?.takeIf { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.id
+    }
+
+    val scoOutputs =
+      audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter {
+        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+      }
+    return (scoOutputs.firstOrNull { it.address == headsetMicAddress } ?: scoOutputs.firstOrNull())?.id
   }
 
   private fun awaitConnected(): Boolean {
