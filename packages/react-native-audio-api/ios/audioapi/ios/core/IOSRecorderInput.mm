@@ -7,6 +7,7 @@
 #include <audioapi/core/inputs/RecorderInputGate.h>
 #include <audioapi/core/utils/Constants.h>
 #include <audioapi/ios/core/IOSRecorderInput.h>
+#include <audioapi/ios/core/utils/MachTime.h>
 #include <audioapi/utils/AudioRecorderOptions.h>
 
 #include <algorithm>
@@ -110,12 +111,20 @@ Result<NoneType, std::string> IOSRecorderInput::open(
   std::weak_ptr<IOSRecorderInput> weakSelf = weak_from_this();
 
   AVAudioSinkNodeReceiverBlock receiverBlock = ^OSStatus(
-      const AudioTimeStamp *, AVAudioFrameCount frameCount, const AudioBufferList *input) {
+      const AudioTimeStamp *timestamp, AVAudioFrameCount frameCount, const AudioBufferList *input) {
     const auto pass = gate->enter();
     std::array<const float *, MAX_CHANNEL_COUNT> channels{};
     int channelCount = 0;
     if (pass && collectChannels(input, static_cast<int>(frameCount), channels, channelCount)) {
-      pass.deliver(channels.data(), channelCount, static_cast<int>(frameCount));
+      const bool hasHostTime =
+          timestamp != nullptr && (timestamp->mFlags & kAudioTimeStampHostTimeValid) != 0;
+      const CaptureStamp stamp{
+          .time = {
+              .timeNs = machTicksToNs(
+                  static_cast<std::int64_t>(
+                      hasHostTime ? timestamp->mHostTime : mach_absolute_time())),
+              .source = hasHostTime ? CaptureTimeSource::Platform : CaptureTimeSource::Fallback}};
+      pass.deliver(channels.data(), channelCount, static_cast<int>(frameCount), stamp);
     }
     return noErr;
   };

@@ -5,9 +5,13 @@
 
 #include <audioapi/core/inputs/RecorderInputGate.h>
 #include <audioapi/core/utils/Constants.h>
+#include <audioapi/core/utils/OutputTimestamp.h>
 
 #include <array>
 #include <cassert>
+#include <cinttypes>
+#include <cstdint>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -128,6 +132,8 @@ Result<NoneType, std::string> AndroidRecorderInput::open(
     std::scoped_lock streamLock(streamMutex_);
     stream_ = std::move(stream);
     events_ = std::move(events);
+    isTimestampUnsupported_.store(false, std::memory_order_relaxed);
+    epoch_.fetch_add(1, std::memory_order_release);
   }
   route_ = std::move(route);
 
@@ -169,6 +175,7 @@ Result<NoneType, std::string> AndroidRecorderInput::start() {
     return Err("Audio stream is not open");
   }
 
+  beginRun();
   auto result = stream_->requestStart();
   if (result != oboe::Result::OK) {
     return Err("Failed to start stream: " + std::string(oboe::convertToText(result)));
@@ -193,6 +200,7 @@ Result<NoneType, std::string> AndroidRecorderInput::resume() {
     return Err("Audio stream is not open");
   }
 
+  beginRun();
   auto result = stream_->start();
   if (result != oboe::Result::OK) {
     return Err("Failed to resume stream: " + std::string(oboe::convertToText(result)));
@@ -200,6 +208,14 @@ Result<NoneType, std::string> AndroidRecorderInput::resume() {
 
   isStarted_.store(true, std::memory_order_release);
   return Ok(None);
+}
+
+void AndroidRecorderInput::beginRun() {
+  startedAtNs_.store(steadyClockNowNs(), std::memory_order_relaxed);
+  epoch_.fetch_add(1, std::memory_order_release);
+#ifndef NDEBUG
+  framesReadLogsLeft_.store(2, std::memory_order_relaxed);
+#endif
 }
 
 void AndroidRecorderInput::close() {
@@ -262,10 +278,41 @@ double AndroidRecorderInput::latency(double callbackSeconds) const {
   return 0.0;
 }
 
-oboe::DataCallbackResult AndroidRecorderInput::onAudioReady(
-    oboe::AudioStream * /*stream*/,
-    void *audioData,
-    int32_t numFrames) {
+std::optional<CaptureAnchor> AndroidRecorderInput::captureAnchor() {
+  std::scoped_lock streamLock(streamMutex_);
+
+  if (stream_ == nullptr || !isStarted_.load(std::memory_order_acquire) ||
+      isTimestampUnsupported_.load(std::memory_order_relaxed)) {
+    return std::nullopt;
+  }
+
+  // Read before the query: a resume() racing in leaves this anchor on the old epoch, which no stamp
+  // of the new run resolves against, rather than a new-run timestamp checked against an old start.
+  const uint32_t epoch = epoch_.load(std::memory_order_acquire);
+  const int64_t startedAtNs = startedAtNs_.load(std::memory_order_relaxed);
+
+  const auto timestamp = stream_->getTimestamp(CLOCK_MONOTONIC);
+  if (!timestamp) {
+    if (timestamp.error() == oboe::Result::ErrorUnimplemented) {
+      isTimestampUnsupported_.store(true, std::memory_order_relaxed);
+    }
+    return std::nullopt;
+  }
+  // A timestamp from before the start is AAudio's stale pre-pause report.
+  if (timestamp.value().timestamp < startedAtNs) {
+    return std::nullopt;
+  }
+
+  return CaptureAnchor{
+      .framePosition = timestamp.value().position,
+      .timeNs = timestamp.value().timestamp,
+      .sampleRate = stream_->getSampleRate(),
+      .epoch = epoch};
+}
+
+oboe::DataCallbackResult
+AndroidRecorderInput::onAudioReady(oboe::AudioStream *stream, void *audioData, int32_t numFrames) {
+  const int64_t callbackNs = steadyClockNowNs();
   // Before any member is read: a reopen reallocates planarInput_ and changes channelCount_ once
   // the recorder has disarmed the gate and waited for the callbacks that hold a pass.
   const auto pass = gate_->enter();
@@ -280,7 +327,37 @@ oboe::DataCallbackResult AndroidRecorderInput::onAudioReady(
   for (int channel = 0; channel < channelCount_; ++channel) {
     channels[channel] = planarInput_.getChannel(channel)->begin();
   }
-  pass.deliver(channels.data(), channelCount_, numFrames);
+
+  // AAudio counts a captured buffer before handing it over: its MMAP callback loop reads it first,
+  // and its legacy path increments "before because we already got the data". OpenSL ES counts it
+  // after the callback returns. FilterAudioStream reports its child's count, so through its block
+  // adapter the position is off by at most one buffer.
+  const int64_t framesRead = stream->getFramesRead();
+  const int64_t firstFramePosition =
+      stream->getAudioApi() == oboe::AudioApi::OpenSLES ? framesRead : framesRead - numFrames;
+  const int64_t bufferDurationNs =
+      static_cast<int64_t>(numFrames) * 1'000'000'000 / stream->getSampleRate();
+  const CaptureStamp stamp{
+      .time = {.timeNs = callbackNs - bufferDurationNs, .source = CaptureTimeSource::Fallback},
+      .framePosition = firstFramePosition,
+      .epoch = epoch_.load(std::memory_order_acquire)};
+
+#ifndef NDEBUG
+  if (framesReadLogsLeft_.load(std::memory_order_relaxed) > 0) {
+    framesReadLogsLeft_.fetch_sub(1, std::memory_order_relaxed);
+    __android_log_print(
+        ANDROID_LOG_DEBUG,
+        LOG_TAG,
+        "getFramesRead()=%" PRId64 " numFrames=%d api=%d mmap=%d epoch=%u",
+        framesRead,
+        numFrames,
+        static_cast<int>(stream->getAudioApi()),
+        oboe::OboeExtensions::isMMapUsed(stream) ? 1 : 0,
+        stamp.epoch);
+  }
+#endif
+
+  pass.deliver(channels.data(), channelCount_, numFrames, stamp);
 
   return oboe::DataCallbackResult::Continue;
 }
