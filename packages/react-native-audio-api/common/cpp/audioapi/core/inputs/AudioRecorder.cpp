@@ -21,14 +21,20 @@ AudioRecorder::AudioRecorder(
     const std::shared_ptr<const PlatformFileBackend> &fileBackend)
     : input_(std::move(input)),
       inputGate_(
-          std::make_shared<RecorderInputGate>(
-              [this](const float *const *channels, int channelCount, int numFrames) {
-                onInputFrames(channels, channelCount, numFrames);
-              })),
+          std::make_shared<RecorderInputGate>([this](
+                                                  const float *const *channels,
+                                                  int channelCount,
+                                                  int numFrames,
+                                                  const CaptureStamp &stamp) {
+            onInputFrames(channels, channelCount, numFrames, stamp);
+          })),
       errorEvent_(
           std::make_shared<EventCaller<AudioEvent::RECORDER_ERROR>>(audioEventHandlerRegistry)),
       consumers_(errorEvent_, fileBackend != nullptr ? fileBackend : osFileBackend()),
-      sessionManager_(std::move(sessionManager)) {}
+      sessionManager_(std::move(sessionManager)) {
+  // Holds the input, not the recorder: the worker calling it is joined under controlMutex_.
+  consumers_.setAnchorSource([input = input_] { return input->captureAnchor(); });
+}
 
 /// The platform input can outlive the recorder and keeps calling the gate, whose sink holds a raw
 /// pointer to it: disarm before any teardown, whatever state the recorder is in.
@@ -329,7 +335,11 @@ double AudioRecorder::getInputLatency() const {
   return input_->latency(session_.lastBufferSeconds.load(std::memory_order_relaxed));
 }
 
-void AudioRecorder::onInputFrames(const float *const *channels, int channelCount, int numFrames) {
+void AudioRecorder::onInputFrames(
+    const float *const *channels,
+    int channelCount,
+    int numFrames,
+    const CaptureStamp &stamp) {
   if (channels == nullptr || numFrames <= 0 ||
       channelCount != session_.format->layout.channelCount) {
     return;
@@ -339,7 +349,7 @@ void AudioRecorder::onInputFrames(const float *const *channels, int channelCount
   session_.lastBufferSeconds.store(bufferSeconds, std::memory_order_relaxed);
   session_.recordedSeconds->fetch_add(bufferSeconds, std::memory_order_relaxed);
 
-  consumers_.write(channels, numFrames);
+  consumers_.write(channels, numFrames, stamp);
 }
 
 AudioRecorder::SessionState AudioRecorder::getSessionState() const {

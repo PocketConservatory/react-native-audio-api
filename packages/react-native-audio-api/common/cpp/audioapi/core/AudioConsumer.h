@@ -1,5 +1,6 @@
 #pragma once
 
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/encoding/StreamFormat.h>
 #include <audioapi/utils/AudioBuffer.hpp>
 #include <audioapi/utils/Macros.h>
@@ -28,6 +29,13 @@ class AudioConsumer {
   /// The next @p numFrames frames of the stream; @p frames is valid only for the call. Keep it
   /// short: a slow consume() delays the other consumers.
   virtual Result<NoneType, std::string> consume(const AudioBuffer &frames, size_t numFrames) = 0;
+
+  /// consume(), with @p time, when the first of @p frames was captured. What a recorder calls;
+  /// override it to use the time. Forwards to consume() by default.
+  virtual Result<NoneType, std::string>
+  consumeCaptured(const AudioBuffer &frames, size_t numFrames, [[maybe_unused]] CaptureTime time) {
+    return consume(frames, numFrames);
+  }
 
   /// The stream continues in @p format. Closes and prepares again by default.
   virtual Result<NoneType, std::string> reprepare(const StreamFormat &format) {

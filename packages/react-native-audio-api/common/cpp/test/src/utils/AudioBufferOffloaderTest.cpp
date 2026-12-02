@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 using namespace audioapi;
@@ -20,24 +21,26 @@ constexpr StreamFormat STEREO{
 
 } // namespace
 
-TEST(AudioBufferOffloaderTest, RawChannelsAndBuffersBothReachTheWorker) {
+TEST(AudioBufferOffloaderTest, RawChannelsAndBuffersBothReachTheWorkerWithTheirStamps) {
   std::vector<std::vector<float>> delivered;
-  AudioBufferOffloader offloader([&delivered](PendingFrames pending) {
+  std::vector<int64_t> deliveredPositions;
+  AudioBufferOffloader offloader([&](PendingFrames pending) {
     const auto &right = *pending.buffer->getChannel(1);
     delivered.emplace_back(right.begin(), right.begin() + pending.numFrames);
+    deliveredPositions.push_back(pending.stamp.framePosition);
   });
   ASSERT_TRUE(offloader.start(STEREO));
 
   const std::vector<float> left(FRAMES, 1.0F);
   const std::vector<float> right(FRAMES, 2.0F);
   const float *const channels[] = {left.data(), right.data()};
-  offloader.push(channels, FRAMES);
+  offloader.push(channels, FRAMES, CaptureStamp{.framePosition = 10});
 
   AudioBuffer mono(FRAMES, 1, 48000.0F);
   for (size_t i = 0; i < FRAMES; ++i) {
     (*mono.getChannel(0))[i] = 3.0F;
   }
-  offloader.push(mono, FRAMES);
+  offloader.push(mono, FRAMES, CaptureStamp{.framePosition = 14});
 
   // Drains both to the callback and joins the worker.
   offloader.stop();
@@ -46,6 +49,7 @@ TEST(AudioBufferOffloaderTest, RawChannelsAndBuffersBothReachTheWorker) {
   EXPECT_EQ(delivered[0], std::vector<float>(FRAMES, 2.0F));
   // Mono up-mixes into both channels.
   EXPECT_EQ(delivered[1], std::vector<float>(FRAMES, 3.0F));
+  EXPECT_EQ(deliveredPositions, (std::vector<int64_t>{10, 14}));
 }
 
 TEST(AudioBufferOffloaderTest, PushIsDroppedWhenStoppedOrTooLong) {

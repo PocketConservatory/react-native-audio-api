@@ -7,10 +7,12 @@
 #include <audioapi/core/utils/AudioRecorderCallback.h>
 #include <gtest/gtest.h>
 #include <test/src/MockAudioEventHandlerRegistry.h>
+#include <test/src/core/inputs/FakeAudioConsumer.h>
 #include <test/src/core/inputs/FakeRecorderInput.h>
 #include <test/src/utils/FakeFileBackend.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -473,6 +475,41 @@ TEST_F(AudioRecorderTest, ARerouteClosesTheInputWithoutEndingItsSession) {
   ASSERT_TRUE(recorder_->stop().is_ok());
   EXPECT_EQ(input_->sessionsEnded.load(), 1);
   EXPECT_TRUE(input_->wasOpenWhenSessionEnded);
+}
+
+TEST_F(AudioRecorderTest, AfterARerouteStampsResolveOnlyThroughTheNewInputsAnchor) {
+  constexpr int64_t SECOND_NS = 1'000'000'000;
+  constexpr CaptureTime fallback{.timeNs = 5, .source = CaptureTimeSource::Fallback};
+  const auto stampAtOneSecond = [&](uint32_t epoch) {
+    return CaptureStamp{.time = fallback, .framePosition = 48'000, .epoch = epoch};
+  };
+  const auto waitUntilConsumed = [](const FakeAudioConsumer &consumer, size_t count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (consumer.consumed().size() < count && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    ASSERT_EQ(consumer.consumed().size(), count);
+  };
+  auto consumer = std::make_shared<FakeAudioConsumer>();
+  ASSERT_TRUE(recorder_->addConsumer(consumer).is_ok());
+  input_->setAnchor(
+      CaptureAnchor{
+          .framePosition = 0, .timeNs = 100 * SECOND_NS, .sampleRate = 48'000, .epoch = 1});
+  ASSERT_TRUE(recorder_->start().is_ok());
+
+  input_->deliverFrames(FRAMES, std::nullopt, stampAtOneSecond(1));
+  waitUntilConsumed(*consumer, 1);
+  ASSERT_TRUE(recorder_->rerouteInput().is_ok());
+  input_->setAnchor(
+      CaptureAnchor{
+          .framePosition = 0, .timeNs = 200 * SECOND_NS, .sampleRate = 48'000, .epoch = 2});
+  input_->deliverFrames(FRAMES, std::nullopt, stampAtOneSecond(2));
+  ASSERT_TRUE(recorder_->stop().is_ok());
+
+  const auto consumed = consumer->consumed();
+  ASSERT_EQ(consumed.size(), 2U);
+  EXPECT_EQ(consumed[0].captureTime, (CaptureTime{101 * SECOND_NS, CaptureTimeSource::Platform}));
+  EXPECT_EQ(consumed[1].captureTime, (CaptureTime{201 * SECOND_NS, CaptureTimeSource::Platform}));
 }
 
 TEST_F(AudioRecorderTest, ARerouteThatCannotReopenTheInputEndsItsSession) {

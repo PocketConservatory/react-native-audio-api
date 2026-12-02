@@ -7,6 +7,7 @@
 #include <audioapi/utils/AudioFileProperties.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,13 +16,32 @@
 
 namespace audioapi {
 
+namespace {
+
+/// How often a valid anchor is refreshed: often enough to follow the device clock's drift.
+constexpr int64_t ANCHOR_REFRESH_INTERVAL_NS =
+    std::chrono::nanoseconds(std::chrono::seconds(1)).count();
+/// How often a missing anchor is asked for again: a stream reports none until it has run a while.
+constexpr int64_t ANCHOR_RETRY_INTERVAL_NS =
+    std::chrono::nanoseconds(std::chrono::milliseconds(20)).count();
+
+} // namespace
+
 RecorderConsumers::RecorderConsumers(
     std::shared_ptr<EventCaller<AudioEvent::RECORDER_ERROR>> errorEvent,
-    const std::shared_ptr<const PlatformFileBackend> &fileBackend)
-    : errorEvent_(std::move(errorEvent)), fileBackend_(fileBackend) {}
+    const std::shared_ptr<const PlatformFileBackend> &fileBackend,
+    Clock nowNs)
+    : errorEvent_(std::move(errorEvent)), fileBackend_(fileBackend), nowNs_(std::move(nowNs)) {}
 
-void RecorderConsumers::write(const float *const *channels, int numFrames) {
-  worker_.push(channels, static_cast<size_t>(numFrames));
+void RecorderConsumers::write(
+    const float *const *channels,
+    int numFrames,
+    const CaptureStamp &stamp) {
+  worker_.push(channels, static_cast<size_t>(numFrames), stamp);
+}
+
+void RecorderConsumers::setAnchorSource(AnchorSource source) {
+  anchorSource_ = std::move(source);
 }
 
 Result<NoneType, std::string> RecorderConsumers::prepare(const StreamFormat &format) {
@@ -218,12 +238,32 @@ void RecorderConsumers::deliver(PendingFrames pending) {
     return;
   }
 
+  // Before taking consumersMutex_: the anchor source may take the input's stream lock.
+  const CaptureTime time = resolveOnWorker(pending.stamp);
+
   std::scoped_lock lock(consumersMutex_);
   for (const auto &listed : consumers_) {
     if (listed.isPrepared) {
-      reportFailure(listed.consumer->consume(*pending.buffer, pending.numFrames));
+      reportFailure(listed.consumer->consumeCaptured(*pending.buffer, pending.numFrames, time));
     }
   }
+}
+
+CaptureTime RecorderConsumers::resolveOnWorker(const CaptureStamp &stamp) {
+  if (stamp.framePosition < 0 || anchorSource_ == nullptr) {
+    return stamp.time;
+  }
+
+  const int64_t now = nowNs_();
+  const bool isNewEpoch = anchorQueriedEpoch_ != stamp.epoch;
+  const bool mapsEpoch = anchor_.has_value() && anchor_->epoch == stamp.epoch;
+  const int64_t interval = mapsEpoch ? ANCHOR_REFRESH_INTERVAL_NS : ANCHOR_RETRY_INTERVAL_NS;
+  if (isNewEpoch || now - anchorQueriedAtNs_ >= interval) {
+    anchor_ = anchorSource_();
+    anchorQueriedEpoch_ = stamp.epoch;
+    anchorQueriedAtNs_ = now;
+  }
+  return resolve(stamp, anchor_);
 }
 
 void RecorderConsumers::reportFailure(const Result<NoneType, std::string> &result) const {

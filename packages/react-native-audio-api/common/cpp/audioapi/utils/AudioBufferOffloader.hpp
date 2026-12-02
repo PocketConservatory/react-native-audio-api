@@ -1,5 +1,6 @@
 #pragma once
 
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/core/utils/Constants.h>
 #include <audioapi/encoding/StreamFormat.h>
 #include <audioapi/utils/AudioBuffer.hpp>
@@ -16,11 +17,12 @@
 
 namespace audioapi {
 
-/// A filled pool buffer and how many of its frames count: the only thing that crosses from the
-/// audio thread to the worker.
+/// A filled pool buffer, how many of its frames count and when the first was captured: the only
+/// thing that crosses from the audio thread to the worker.
 struct PendingFrames {
   AudioBufferLease buffer;
   size_t numFrames = 0;
+  CaptureStamp stamp;
 };
 
 /// @brief Carries audio-thread buffers to a worker thread: the audio thread copies each one into a
@@ -67,9 +69,9 @@ class AudioBufferOffloader final {
   /// worker. @p source is anything AudioBuffer::copy() takes: raw channel pointers, one per channel
   /// of the started format (what the audio thread has), or another buffer, mixed to the started
   /// channel count. Never blocks or allocates. Dropped when stopped, when no pool slot is free, or
-  /// when longer than the format's maxFramesPerBuffer.
+  /// when longer than the format's maxFramesPerBuffer. @p stamp travels with the frames.
   template <AudioBufferCopySource Source>
-  void push(const Source &source, size_t numFrames) {
+  void push(const Source &source, size_t numFrames, const CaptureStamp &stamp = {}) {
     if constexpr (std::is_pointer_v<Source>) {
       if (source == nullptr) {
         return;
@@ -83,7 +85,7 @@ class AudioBufferOffloader final {
       return;
     }
     slot->copy(source, 0, 0, numFrames);
-    worker_->send(PendingFrames{.buffer = std::move(slot), .numFrames = numFrames});
+    worker_->send(PendingFrames{.buffer = std::move(slot), .numFrames = numFrames, .stamp = stamp});
   }
 
  private:

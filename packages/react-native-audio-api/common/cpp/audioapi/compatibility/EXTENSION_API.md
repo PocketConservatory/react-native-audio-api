@@ -110,6 +110,7 @@ obvious in the podspec:
 | `audioapi::AudioConsumer`                                                     | Base class for a custom consumer: receives every recorded buffer off the audio thread                                                  |
 | `audioapi::AudioConsumerHostObject`                                           | HostObject that hands an `AudioConsumer` to JS `AudioRecorder.addConsumer`; subclass it to expose properties                           |
 | `audioapi::StreamFormat` (via `encoding/StreamFormat.h`)                      | The recorder's input format an `AudioConsumer` is prepared for                                                                         |
+| `audioapi::CaptureTime` (via `core/inputs/CaptureTime.h`)                     | When a recorded buffer's first frame was captured, passed to `AudioConsumer::consumeCaptured`                                          |
 | `audioapi::Result` (via `utils/Result.hpp`)                                   | Success or error message returned by `AudioConsumer` calls                                                                             |
 | `audioapi::typedAudioNode<NodeT>()` (via `HostObjects/TypedAudioNodePtr.hpp`) | Downcast a HostObject's graph node to its concrete `AudioNode` type                                                                    |
 | Node option structs (via `types/NodeOptions.h`)                               | `AudioScheduledSourceNodeOptions` for scheduled source HostObjects; `AnalyserOptions` defaults such as `kDefaultSmoothingTimeConstant` |
@@ -164,6 +165,11 @@ context:
      only for the call. Keep it short: every consumer shares one worker, so a slow `consume`
      delays the others and makes the recorder drop buffers once its queue is full. Hand slow work
      to a thread of your own. A returned `Err` is reported to JS `onError`.
+   - `consumeCaptured(const AudioBuffer &frames, size_t numFrames, CaptureTime time)`: what the
+     recorder actually calls; forwards to `consume` by default. Override it to receive `time`,
+     when the first of `frames` was captured: `timeNs` on CLOCK_MONOTONIC (Android) or mach host
+     time (iOS), and `source`, `CaptureTimeSource::Platform` when the platform timed the frames or
+     `Fallback` when the input estimated it from its callback.
    - `reprepare(StreamFormat)`: the input format changed mid-session. Closes and prepares again
      by default.
    - `close()`: the session ended or the consumer was removed. It may be prepared again.

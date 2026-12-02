@@ -1,5 +1,6 @@
 #pragma once
 
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/utils/FatFunction.hpp>
 #include <audioapi/utils/Macros.h>
 
@@ -12,10 +13,15 @@ namespace audioapi {
 /// @brief Lets the audio thread reach the recorder only while armed, without taking a lock.
 class RecorderInputGate {
  public:
-  /// @p channels holds @p channelCount pointers to @p numFrames float32 samples each.
+  /// @p channels holds @p channelCount pointers to @p numFrames float32 samples each; @p stamp
+  /// times the first of them.
   using Sink = FatFunction<
       sizeof(void *),
-      void(const float *const *channels, int channelCount, int numFrames)>;
+      void(
+          const float *const *channels,
+          int channelCount,
+          int numFrames,
+          const CaptureStamp &stamp)>;
 
   explicit RecorderInputGate(Sink sink) : sink_(std::move(sink)) {}
   DELETE_COPY_AND_MOVE(RecorderInputGate);
