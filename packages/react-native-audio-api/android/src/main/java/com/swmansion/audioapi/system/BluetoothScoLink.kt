@@ -49,9 +49,16 @@ class BluetoothScoLink(
 ) {
   /**
    * Guards [started], [connected], [headsetMicAddress] and [pinnedOutput], and orders the
-   * output pins taken from them. Taken after the input router's lock, never before it; [onLinkLost] runs outside.
+   * output pins taken from them. Taken after the input router's lock and [requestLock], never
+   * before them; [onLinkLost] runs outside.
    */
   private val linkLock = Any()
+
+  /**
+   * Serializes [start]'s requests, so a failed request never resets [started] while another
+   * request from this process holds the link. Taken before [linkLock], never under it.
+   */
+  private val requestLock = Any()
 
   /** Whether this instance requested the link, so it only tears down its own. */
   private var started = false
@@ -257,24 +264,26 @@ class BluetoothScoLink(
       return false
     }
 
-    // Set before the request, so a link-up report that arrives before it returns is not dropped.
-    // A repeated request leaves the standing link's state alone.
-    val alreadyStarted =
-      synchronized(linkLock) {
-        headsetMicAddress = headsetMic.address
-        started.also { started = true }
-      }
-    recordLinkRequested(true)
-
-    if (!requestLink(headsetMic.address)) {
-      if (!alreadyStarted) {
+    synchronized(requestLock) {
+      // Set before the request, so a link-up report that arrives before it returns is not dropped.
+      // A repeated request leaves the standing link's state alone.
+      val alreadyStarted =
         synchronized(linkLock) {
-          started = false
-          recordLinkRequested(false)
+          headsetMicAddress = headsetMic.address
+          started.also { started = true }
         }
+      recordLinkRequested(true)
+
+      if (!requestLink(headsetMic.address)) {
+        if (!alreadyStarted) {
+          synchronized(linkLock) {
+            started = false
+            recordLinkRequested(false)
+          }
+        }
+        Log.w(TAG, "Cannot route communication to the Bluetooth headset, its mic stays silent")
+        return false
       }
-      Log.w(TAG, "Cannot route communication to the Bluetooth headset, its mic stays silent")
-      return false
     }
 
     // A link that was already carrying audio reports no change, so take its state now.
