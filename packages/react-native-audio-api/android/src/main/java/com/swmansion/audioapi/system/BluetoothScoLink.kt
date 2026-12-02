@@ -27,8 +27,8 @@ class BluetoothScoLink(
   private val context: WeakReference<out Context>,
 ) {
   /**
-   * Guards [started], [connected] and [headsetMicAddress], and orders the output pins taken
-   * from them. Taken after the input router's lock, never before it; [onLinkLost] runs outside.
+   * Guards [started], [connected], [headsetMicAddress] and [pinnedOutput], and orders the
+   * output pins taken from them. Taken after the input router's lock, never before it; [onLinkLost] runs outside.
    */
   private val linkLock = Any()
 
@@ -42,8 +42,13 @@ class BluetoothScoLink(
    */
   private var connected = false
 
-  /** The mic the link was requested for; picks the matching SCO output. */
+  /** The mic the link was requested for; picks the matching SCO and A2DP outputs. */
   private var headsetMicAddress: String? = null
+
+  /** The output pin this instance holds; a SCO-down report only restores after its own SCO pin. */
+  private var pinnedOutput = PinnedOutput.NONE
+
+  private enum class PinnedOutput { NONE, SCO, HEADSET_MEDIA }
 
   /** Runs when the link drops while [started]; see [startObserving]. */
   private var onLinkLost: (() -> Unit)? = null
@@ -60,8 +65,9 @@ class BluetoothScoLink(
    *
    * Media output follows the SCO audio state the platform reports: while a link this instance
    * requested carries audio, the headset cannot play media (Android suspends A2DP), so output
-   * is pinned to the link's own output, and it is unpinned once the platform reports SCO audio
-   * down. The pin follows those reports rather than [bringUp] and [tearDown], because the
+   * is pinned to the link's own output; once the platform reports SCO audio down, it is pinned
+   * to that headset's A2DP output until the next output device change (see [clearRestorePin]).
+   * The pin follows those reports rather than [bringUp] and [tearDown], because the
    * communication route changes well before SCO audio actually comes up or goes down, and a
    * stream reopened in between lands on a device that is about to go silent.
    */
@@ -120,8 +126,27 @@ class BluetoothScoLink(
     scoStateReceiver?.let { receiver -> context.get()?.unregisterReceiver(receiver) }
     scoStateReceiver = null
 
-    // No SCO-down report can arrive any more to unpin the output.
-    synchronized(linkLock) { NativeOutputRouting.pinOutputDevice(null) }
+    // No SCO-down report or device change can arrive any more to unpin the output.
+    synchronized(linkLock) {
+      pinnedOutput = PinnedOutput.NONE
+      NativeOutputRouting.pinOutputDevice(null)
+    }
+  }
+
+  /**
+   * Leaves output to the platform again after the A2DP restore pin; called on any output device
+   * added or removed, when the platform re-evaluates routing anyway. Until then the restored
+   * streams stay on the headset even if the user picks another output in the system switcher.
+   */
+  fun clearRestorePin() {
+    synchronized(linkLock) {
+      if (pinnedOutput != PinnedOutput.HEADSET_MEDIA) {
+        return
+      }
+
+      pinnedOutput = PinnedOutput.NONE
+      NativeOutputRouting.pinOutputDevice(null)
+    }
   }
 
   private fun onCommunicationRouteChanged(scoRouted: Boolean) {
@@ -141,11 +166,38 @@ class BluetoothScoLink(
     }
   }
 
-  /** Unpins on every SCO-down report, including the one that follows [tearDown]. */
+  /**
+   * Every SCO-down report, including the one that follows [tearDown], moves output off the link.
+   * It names the headset's A2DP output instead of unpinning: after a stream was routed to the
+   * SCO output explicitly, the platform's own routing can keep sending media to that output once
+   * SCO audio is down, where it plays nothing.
+   */
   private fun onScoAudioStateChanged(scoAudioConnected: Boolean) {
     synchronized(linkLock) {
-      NativeOutputRouting.pinOutputDevice(if (scoAudioConnected && started) scoOutputDeviceId() else null)
+      if (scoAudioConnected) {
+        if (started) {
+          pinScoOutputLocked()
+        }
+        return
+      }
+
+      // Another app's link going down leaves output as it is.
+      if (pinnedOutput != PinnedOutput.SCO) {
+        return
+      }
+
+      val headsetMediaOutput =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+          it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && it.address == headsetMicAddress
+        }
+      pinnedOutput = if (headsetMediaOutput != null) PinnedOutput.HEADSET_MEDIA else PinnedOutput.NONE
+      NativeOutputRouting.pinOutputDevice(headsetMediaOutput?.id)
     }
+  }
+
+  private fun pinScoOutputLocked() {
+    pinnedOutput = PinnedOutput.SCO
+    NativeOutputRouting.pinOutputDevice(scoOutputDeviceId())
   }
 
   /**
@@ -207,7 +259,7 @@ class BluetoothScoLink(
     synchronized(linkLock) {
       if (started && isScoAudioConnected()) {
         connected = true
-        NativeOutputRouting.pinOutputDevice(scoOutputDeviceId())
+        pinScoOutputLocked()
       }
     }
     return true
