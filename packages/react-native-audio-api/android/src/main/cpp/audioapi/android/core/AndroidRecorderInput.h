@@ -46,6 +46,8 @@ class AndroidRecorderInput final : public IRecorderInput,
   /// As NativeRecorderControl publishes it. A reroute keeps it, like the published session id.
   [[nodiscard]] bool isSilencedBySystem() const override;
   [[nodiscard]] double latency(double callbackSeconds) const override;
+  /// AAudio's timing of the started stream, in the position domain of getFramesRead().
+  [[nodiscard]] std::optional<CaptureAnchor> captureAnchor() override;
 
   /// Audio thread. Oboe delivers interleaved float32 and the recorder takes planar, so each
   /// buffer is repacked here once.
@@ -60,6 +62,8 @@ class AndroidRecorderInput final : public IRecorderInput,
   static constexpr const char *LOG_TAG = "AndroidRecorderInput";
 
   Result<std::shared_ptr<oboe::AudioStream>, std::string> openStream(int32_t deviceId);
+  /// Opens a new epoch for a start or resume, before the stream is asked to run.
+  void beginRun();
 
   const AudioRecorderOptions::AndroidInputPreset inputPreset_;
 
@@ -90,6 +94,19 @@ class AndroidRecorderInput final : public IRecorderInput,
   /// Whether capture is started: set by start() and resume(), cleared by pause() and close().
   /// Not read from the stream, whose own state trails the request to start it.
   std::atomic<bool> isStarted_{false};
+
+  /// Bumped by open(), start() and resume(), each of which begins a run whose positions an anchor
+  /// of another run must not resolve. Stamped by the data callback.
+  std::atomic<uint32_t> epoch_{0};
+  /// CLOCK_MONOTONIC when the current run was requested to start. Published by the epoch_ bump.
+  std::atomic<int64_t> startedAtNs_{0};
+  /// Latched when the open stream cannot report timestamps (OpenSL ES); reset by open().
+  std::atomic<bool> isTimestampUnsupported_{false};
+#ifndef NDEBUG
+  /// Callbacks after a start whose getFramesRead() is still to be logged, for checking on a device
+  /// whether it counts the buffer being delivered.
+  std::atomic<int> framesReadLogsLeft_{0};
+#endif
 };
 
 } // namespace audioapi

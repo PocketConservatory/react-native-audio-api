@@ -12,6 +12,7 @@
 #include <audioapi/core/utils/Constants.h>
 #include <audioapi/core/utils/CurrentRenderScope.h>
 #include <audioapi/ios/core/IOSAudioPlayer.h>
+#include <audioapi/ios/core/utils/MachTime.h>
 #include <audioapi/ios/system/AudioAPIError.h>
 #include <audioapi/ios/system/AudioEngine.h>
 #include <audioapi/ios/system/AudioSessionManager.h>
@@ -24,18 +25,6 @@
 namespace audioapi {
 
 namespace {
-
-const mach_timebase_info_data_t kHostTimebase = [] {
-  mach_timebase_info_data_t timebase{};
-  mach_timebase_info(&timebase);
-  return timebase;
-}();
-
-std::int64_t machTicksToNs(std::int64_t ticks)
-{
-  return static_cast<std::int64_t>(
-      static_cast<__int128>(ticks) * kHostTimebase.numer / kHostTimebase.denom);
-}
 
 /// In frames of the session's own rate, which may differ from the context's.
 int preferredIOBufferFramesFor(AudioContextLatencyHint latencyHint)
