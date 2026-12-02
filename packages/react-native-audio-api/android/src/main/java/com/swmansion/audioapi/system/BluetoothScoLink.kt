@@ -36,6 +36,12 @@ import java.lang.ref.WeakReference
  * The pin follows the SCO audio state broadcast, never [bringUp] or [tearDown] and never the
  * communication-device listener: the communication route changes well before SCO audio comes
  * up or goes down, and a stream reopened in between lands on a device about to go silent.
+ *
+ * A link this process requested is released even if the process dies before [tearDown]. Android
+ * drops a dead process's communication device, but Android 12 before 12L, and 13 before its first
+ * quarterly release, never stop the SCO audio it started, so the headset stays in call audio and
+ * every app's media stays silent. Each request is recorded in shared preferences until its
+ * [tearDown], and the next process to create this class releases a link left behind with one.
  */
 class BluetoothScoLink(
   private val audioManager: AudioManager,
@@ -73,6 +79,10 @@ class BluetoothScoLink(
 
   /** The SCO audio state broadcast; before Android 12 it also reports a lost link. */
   private var scoStateReceiver: BroadcastReceiver? = null
+
+  init {
+    releaseLinkLeftByDeadProcess()
+  }
 
   /**
    * Watches the link: calls [onLinkLost] when the platform routes communication away from the
@@ -224,6 +234,7 @@ class BluetoothScoLink(
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audioManager.clearCommunicationDevice()
+      recordLinkRequested(false)
     } else {
       @Suppress("DEPRECATION")
       audioManager.isBluetoothScoOn = false
@@ -248,10 +259,12 @@ class BluetoothScoLink(
         headsetMicAddress = headsetMic.address
         started.also { started = true }
       }
+    recordLinkRequested(true)
 
     if (!requestLink(headsetMic.address)) {
       if (!alreadyStarted) {
         synchronized(linkLock) { started = false }
+        recordLinkRequested(false)
       }
       Log.w(TAG, "Cannot route communication to the Bluetooth headset, its mic stays silent")
       return false
@@ -327,6 +340,52 @@ class BluetoothScoLink(
       AudioManager.SCO_AUDIO_STATE_CONNECTED
   }
 
+  /**
+   * Android 12+: records whether this process holds a link request, so the next process can
+   * release it after a death. A request is written synchronously, so a kill right after it
+   * still finds it; [start] never runs on the main thread.
+   */
+  private fun recordLinkRequested(requested: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      return
+    }
+
+    val record = linkRecord()?.edit()?.putBoolean(LINK_REQUESTED_KEY, requested) ?: return
+    if (requested) record.commit() else record.apply()
+  }
+
+  private fun linkRecord() = context.get()?.getSharedPreferences(LINK_RECORD_NAME, Context.MODE_PRIVATE)
+
+  /**
+   * Releases a link a dead process of this app left up. Registering on the SCO device while its
+   * audio is still up starts nothing new, and the clear that follows takes the platform's normal
+   * stop path; a link another app still requests stays up, because SCO stays requested.
+   */
+  private fun releaseLinkLeftByDeadProcess() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      return
+    }
+
+    val record = linkRecord() ?: return
+    if (!record.getBoolean(LINK_REQUESTED_KEY, false)) {
+      return
+    }
+
+    // During a call the request fails and the platform reports SCO audio down although it is
+    // up, so the record waits for a launch outside the call.
+    if (audioManager.mode != AudioManager.MODE_NORMAL) {
+      return
+    }
+
+    if (isConnected()) {
+      val headset = scoOutputFor(audioManager.availableCommunicationDevices, headsetAddress = null)
+      if (headset != null && audioManager.setCommunicationDevice(headset)) {
+        audioManager.clearCommunicationDevice()
+      }
+    }
+    record.edit().putBoolean(LINK_REQUESTED_KEY, false).apply()
+  }
+
   private fun hasPermission(permission: String): Boolean {
     val context = this.context.get() ?: return false
     return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -336,5 +395,7 @@ class BluetoothScoLink(
     const val TAG = "BluetoothScoLink"
     const val CONNECT_TIMEOUT_MS = 3000L
     const val POLL_INTERVAL_MS = 50L
+    const val LINK_RECORD_NAME = "com.swmansion.audioapi.BluetoothScoLink"
+    const val LINK_REQUESTED_KEY = "linkRequested"
   }
 }
