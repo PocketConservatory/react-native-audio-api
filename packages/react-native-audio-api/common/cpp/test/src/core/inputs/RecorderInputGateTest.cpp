@@ -11,12 +11,13 @@ using namespace audioapi;
 
 TEST(RecorderInputGateTest, OnlyACallbackEnteringAnArmedGateDelivers) {
   int deliveredFrames = 0;
-  RecorderInputGate gate([&deliveredFrames](const float *const *, int, int numFrames) {
-    deliveredFrames += numFrames;
-  });
+  RecorderInputGate gate(
+      [&deliveredFrames](const float *const *, int, int numFrames, const CaptureStamp &) {
+        deliveredFrames += numFrames;
+      });
   const auto deliverThroughPass = [&gate](int numFrames) {
     const auto pass = gate.enter();
-    pass.deliver(nullptr, 1, numFrames);
+    pass.deliver(nullptr, 1, numFrames, CaptureStamp{});
     return static_cast<bool>(pass);
   };
 

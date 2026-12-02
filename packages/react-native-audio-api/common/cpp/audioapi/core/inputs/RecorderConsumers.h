@@ -1,8 +1,10 @@
 #pragma once
 
 #include <audioapi/core/AudioConsumer.h>
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/core/inputs/FileInfo.h>
 #include <audioapi/core/utils/AudioFileWriter.h>
+#include <audioapi/core/utils/OutputTimestamp.h>
 #include <audioapi/encoding/StreamFormat.h>
 #include <audioapi/events/AudioEvent.h>
 #include <audioapi/utils/AudioBufferOffloader.hpp>
@@ -10,6 +12,8 @@
 #include <audioapi/utils/Result.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,19 +38,32 @@ class EventCaller;
 /// Control calls are not synchronized with each other: the owner serializes them, and disarms its
 /// input before prepare(), reprepare() and detach(), the only calls that start or stop the worker.
 /// write() runs on the audio thread alongside the rest and never blocks.
+///
+/// The worker resolves each buffer's CaptureStamp to the CaptureTime its consumers receive, through
+/// an anchor it caches from the anchor source: queried at once for a stamp of a new epoch, then at
+/// most once a second while it maps that epoch, and every 20 ms while it does not.
 class RecorderConsumers final {
  public:
+  using AnchorSource = std::function<std::optional<CaptureAnchor>()>;
+  using Clock = std::function<int64_t()>;
+
   /// Writes files through @p fileBackend. The file writer's errors and every failed consume() of a
-  /// listed consumer are reported through @p errorEvent.
+  /// listed consumer are reported through @p errorEvent. @p nowNs times anchor refreshes.
   RecorderConsumers(
       std::shared_ptr<EventCaller<AudioEvent::RECORDER_ERROR>> errorEvent,
-      const std::shared_ptr<const PlatformFileBackend> &fileBackend);
+      const std::shared_ptr<const PlatformFileBackend> &fileBackend,
+      Clock nowNs = steadyClockNowNs);
   DELETE_COPY_AND_MOVE(RecorderConsumers);
 
   /// Audio thread. @p channels holds one pointer per channel of the prepared format, each to
-  /// @p numFrames float32 samples, valid only for the call. A buffer that finds no free pool slot
-  /// reaches no consumer.
-  void write(const float *const *channels, int numFrames);
+  /// @p numFrames float32 samples, valid only for the call; @p stamp times the first frame. A
+  /// buffer that finds no free pool slot reaches no consumer.
+  void write(const float *const *channels, int numFrames, const CaptureStamp &stamp);
+
+  /// Where the worker gets the anchors that resolve stamps carrying a stream position. Called on
+  /// the worker, so set it while no session is prepared. Without one, such stamps keep their own
+  /// time.
+  void setAnchorSource(AnchorSource source);
 
   /// A session starts delivering @p format: prepares a new file writer when the file is enabled
   /// and lists it first, then prepares every listed consumer, then starts the worker. Stops at the first consumer that fails,
@@ -96,6 +113,8 @@ class RecorderConsumers final {
   Result<NoneType, std::string> startWorker(const StreamFormat &format);
   /// Worker thread.
   void deliver(PendingFrames pending);
+  /// Worker thread. Refreshes anchor_ as the class describes, then resolves @p stamp with it.
+  CaptureTime resolveOnWorker(const CaptureStamp &stamp);
   /// Reports a consumer's failed consume() or close() as the recorder's error event.
   void reportFailure(const Result<NoneType, std::string> &result) const;
 
@@ -111,6 +130,13 @@ class RecorderConsumers final {
 
   std::shared_ptr<EventCaller<AudioEvent::RECORDER_ERROR>> errorEvent_;
   std::shared_ptr<const PlatformFileBackend> fileBackend_;
+
+  AnchorSource anchorSource_;
+  Clock nowNs_;
+  /// Worker thread only: the cached anchor, and the epoch and moment it was last queried for.
+  std::optional<CaptureAnchor> anchor_;
+  std::optional<uint32_t> anchorQueriedEpoch_;
+  int64_t anchorQueriedAtNs_ = 0;
 
   /// Runs only while a session is prepared; started and stopped only while the input is disarmed.
   /// Last, so its worker is joined before the consumers it delivers to go.

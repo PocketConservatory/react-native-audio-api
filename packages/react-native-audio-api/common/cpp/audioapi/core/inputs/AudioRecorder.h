@@ -1,5 +1,6 @@
 #pragma once
 
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/core/inputs/FileInfo.h>
 #include <audioapi/core/inputs/IRecorderInput.h>
 #include <audioapi/core/inputs/RecorderConsumers.h>
@@ -147,8 +148,12 @@ class AudioRecorder final : public std::enable_shared_from_this<AudioRecorder> {
   };
 
   /// Audio thread, through the armed gate only. @p channels holds @p channelCount pointers, each to
-  /// numFrames float32 samples, valid only for the call.
-  void onInputFrames(const float *const *channels, int channelCount, int numFrames);
+  /// numFrames float32 samples, valid only for the call; @p stamp times the first frame.
+  void onInputFrames(
+      const float *const *channels,
+      int channelCount,
+      int numFrames,
+      const CaptureStamp &stamp);
 
   [[nodiscard]] SessionState getSessionState() const;
 

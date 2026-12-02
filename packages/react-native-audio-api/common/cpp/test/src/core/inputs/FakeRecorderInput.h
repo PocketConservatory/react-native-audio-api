@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -145,10 +146,24 @@ class FakeRecorderInput final : public IRecorderInput {
     return callbackSeconds;
   }
 
+  [[nodiscard]] std::optional<CaptureAnchor> captureAnchor() override {
+    std::scoped_lock lock(anchorMutex_);
+    return anchor_;
+  }
+
+  /// What captureAnchor() returns from now on; it is called on the consumers' worker.
+  void setAnchor(std::optional<CaptureAnchor> anchor) {
+    std::scoped_lock lock(anchorMutex_);
+    anchor_ = anchor;
+  }
+
   /// Plays one audio-thread callback of @p numFrames frames; @p channelCount defaults to the
   /// current format's. Unlike a platform input, the fake keeps the gate after close(), so frames
   /// delivered after a stop still exercise the gate. Before the first open() there is none.
-  void deliverFrames(int numFrames, std::optional<int> channelCount = std::nullopt) {
+  void deliverFrames(
+      int numFrames,
+      std::optional<int> channelCount = std::nullopt,
+      const CaptureStamp &stamp = {}) {
     if (gate_ == nullptr) {
       return;
     }
@@ -160,11 +175,13 @@ class FakeRecorderInput final : public IRecorderInput {
       channelPointers.push_back(channel.data());
     }
     if (const auto pass = gate_->enter()) {
-      pass.deliver(channelPointers.data(), channels, numFrames);
+      pass.deliver(channelPointers.data(), channels, numFrames, stamp);
     }
   }
 
  private:
+  std::mutex anchorMutex_;
+  std::optional<CaptureAnchor> anchor_;
   std::shared_ptr<RecorderInputGate> gate_;
   RouteLease route_;
 };

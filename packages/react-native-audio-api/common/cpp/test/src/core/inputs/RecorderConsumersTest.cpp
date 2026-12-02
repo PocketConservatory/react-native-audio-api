@@ -100,11 +100,44 @@ class RecorderConsumersTest : public ::testing::Test {
  protected:
   using Call = FakeAudioConsumer::Call;
 
-  /// Feeds one buffer of FRAMES frames in @p channelCount channels, as the audio thread does.
-  void writeFrames(int channelCount = 1) {
+  /// Feeds one buffer of FRAMES frames in @p channelCount channels, timed by @p stamp, as the
+  /// audio thread does.
+  void writeFrames(int channelCount = 1, const CaptureStamp &stamp = {}) {
     const std::vector<float> samples(FRAMES, 0.25F);
     const std::vector<const float *> channels(channelCount, samples.data());
-    consumers_.write(channels.data(), FRAMES);
+    consumers_.write(channels.data(), FRAMES, stamp);
+  }
+
+  /// Hands every queued buffer to the consumers and restarts the worker, so the test can change
+  /// what the worker reads (the clock, the anchor) between buffers.
+  void drain() {
+    ASSERT_TRUE(consumers_.reprepare(MONO_48K).is_ok());
+  }
+
+  /// Serves anchor_ to the worker and counts the queries.
+  void useFakeAnchorSource() {
+    consumers_.setAnchorSource([this] {
+      ++anchorQueries_;
+      return anchor_;
+    });
+  }
+
+  /// The capture times @p consumer received, in order.
+  static std::vector<CaptureTime> receivedTimes(const FakeAudioConsumer &consumer) {
+    std::vector<CaptureTime> times;
+    for (const auto &logged : consumer.consumed()) {
+      EXPECT_TRUE(logged.captureTime.has_value());
+      times.push_back(logged.captureTime.value_or(CaptureTime{}));
+    }
+    return times;
+  }
+
+  static CaptureStamp positionStamp(int64_t framePosition, uint32_t epoch) {
+    return {.time = FALLBACK_TIME, .framePosition = framePosition, .epoch = epoch};
+  }
+
+  static CaptureTime platformTime(int64_t timeNs) {
+    return {.timeNs = timeNs, .source = CaptureTimeSource::Platform};
   }
 
   /// Ends the session the way the recorder does, so every worker is joined.
@@ -129,6 +162,27 @@ class RecorderConsumersTest : public ::testing::Test {
       .maxFramesPerBuffer = 256,
   };
 
+  static constexpr int64_t MS_NS = 1'000'000;
+  static constexpr int64_t SECOND_NS = 1'000 * MS_NS;
+  static constexpr CaptureTime FALLBACK_TIME{.timeNs = 5, .source = CaptureTimeSource::Fallback};
+  /// Frame 0 of epoch 1 was captured at 100 s.
+  static constexpr CaptureAnchor EPOCH_1_ANCHOR{
+      .framePosition = 0,
+      .timeNs = 100 * SECOND_NS,
+      .sampleRate = 48'000,
+      .epoch = 1};
+  /// Frame 0 of epoch 2 was captured at 200 s.
+  static constexpr CaptureAnchor EPOCH_2_ANCHOR{
+      .framePosition = 0,
+      .timeNs = 200 * SECOND_NS,
+      .sampleRate = 48'000,
+      .epoch = 2};
+
+  /// The worker's clock; changed only between drain()s.
+  int64_t nowNs_ = 0;
+  std::optional<CaptureAnchor> anchor_;
+  int anchorQueries_ = 0;
+
   std::shared_ptr<testing::NiceMock<MockAudioEventHandlerRegistry>> registry_ =
       std::make_shared<testing::NiceMock<MockAudioEventHandlerRegistry>>();
   FakeEncoderLog log_;
@@ -136,7 +190,7 @@ class RecorderConsumersTest : public ::testing::Test {
       std::make_shared<const PlatformFileBackend>(makeFakeBackend(log_));
   std::shared_ptr<EventCaller<AudioEvent::RECORDER_ERROR>> errorEvent_ =
       std::make_shared<EventCaller<AudioEvent::RECORDER_ERROR>>(registry_);
-  RecorderConsumers consumers_{errorEvent_, backend_};
+  RecorderConsumers consumers_{errorEvent_, backend_, [this] { return nowNs_; }};
 };
 
 TEST_F(RecorderConsumersTest, InvalidFilePropertiesAreRejectedAndNoFileIsWritten) {
@@ -357,6 +411,141 @@ TEST_F(RecorderConsumersTest, AListedProducingConsumerKeepsItsOutputForWhoeverAd
 
   EXPECT_EQ(counter->takeOutput(), std::optional<size_t>{2 * FRAMES});
   EXPECT_FALSE(counter->takeOutput().has_value());
+}
+
+TEST_F(RecorderConsumersTest, AStampWithoutAPositionReachesConsumersUnchanged) {
+  useFakeAnchorSource();
+  auto consumer = addFakeConsumer();
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, {.time = platformTime(42)});
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(receivedTimes(*consumer), std::vector{platformTime(42)});
+  EXPECT_EQ(anchorQueries_, 0);
+}
+
+TEST_F(RecorderConsumersTest, APositionIsResolvedThroughTheAnchorSource) {
+  anchor_ = EPOCH_1_ANCHOR;
+  useFakeAnchorSource();
+  auto consumer = addFakeConsumer();
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, positionStamp(24'000, 1));
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(receivedTimes(*consumer), std::vector{platformTime(100 * SECOND_NS + 500 * MS_NS)});
+}
+
+TEST_F(RecorderConsumersTest, AValidAnchorIsRefreshedAtMostOnceASecond) {
+  anchor_ = EPOCH_1_ANCHOR;
+  useFakeAnchorSource();
+  auto consumer = addFakeConsumer();
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, positionStamp(0, 1));
+  writeFrames(1, positionStamp(128, 1));
+  drain();
+  // The device clock drifted: the same frame is now timed 1 ms later.
+  anchor_->timeNs += MS_NS;
+  nowNs_ = SECOND_NS - 1;
+  writeFrames(1, positionStamp(0, 1));
+  drain();
+  EXPECT_EQ(anchorQueries_, 1);
+
+  nowNs_ = SECOND_NS;
+  writeFrames(1, positionStamp(0, 1));
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(anchorQueries_, 2);
+  EXPECT_EQ(
+      receivedTimes(*consumer),
+      (std::vector{
+          platformTime(100 * SECOND_NS),
+          platformTime(100 * SECOND_NS + 128 * SECOND_NS / 48'000),
+          platformTime(100 * SECOND_NS),
+          platformTime(100 * SECOND_NS + MS_NS),
+      }));
+}
+
+TEST_F(RecorderConsumersTest, AStampOfANewEpochRefreshesTheAnchorAtOnce) {
+  anchor_ = EPOCH_1_ANCHOR;
+  useFakeAnchorSource();
+  auto consumer = addFakeConsumer();
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, positionStamp(48'000, 1));
+  drain();
+  // The input reopened: epoch 2 has no anchor yet, then gets one.
+  anchor_ = std::nullopt;
+  writeFrames(1, positionStamp(48'000, 2));
+  drain();
+  anchor_ = EPOCH_2_ANCHOR;
+  writeFrames(1, positionStamp(48'000, 2));
+  drain();
+  nowNs_ = 20 * MS_NS;
+  writeFrames(1, positionStamp(48'000, 2));
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(
+      receivedTimes(*consumer),
+      (std::vector{
+          platformTime(101 * SECOND_NS),
+          // Never the epoch 1 anchor's 101 s.
+          FALLBACK_TIME,
+          FALLBACK_TIME,
+          platformTime(201 * SECOND_NS),
+      }));
+  EXPECT_EQ(anchorQueries_, 3);
+}
+
+TEST_F(RecorderConsumersTest, AMissingAnchorFallsBackAndIsRetriedEvery20Ms) {
+  useFakeAnchorSource();
+  auto consumer = addFakeConsumer();
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, positionStamp(0, 1));
+  writeFrames(1, positionStamp(128, 1));
+  drain();
+  nowNs_ = 20 * MS_NS - 1;
+  writeFrames(1, positionStamp(256, 1));
+  drain();
+  EXPECT_EQ(anchorQueries_, 1);
+
+  nowNs_ = 20 * MS_NS;
+  writeFrames(1, positionStamp(384, 1));
+  drain();
+  EXPECT_EQ(anchorQueries_, 2);
+
+  anchor_ = EPOCH_1_ANCHOR;
+  nowNs_ = 40 * MS_NS;
+  writeFrames(1, positionStamp(48'000, 1));
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(anchorQueries_, 3);
+  EXPECT_EQ(
+      receivedTimes(*consumer),
+      (std::vector{
+          FALLBACK_TIME,
+          FALLBACK_TIME,
+          FALLBACK_TIME,
+          FALLBACK_TIME,
+          platformTime(101 * SECOND_NS),
+      }));
+}
+
+TEST_F(RecorderConsumersTest, AConsumerThatIgnoresCaptureTimesIsStillFed) {
+  anchor_ = EPOCH_1_ANCHOR;
+  useFakeAnchorSource();
+  auto counter = std::make_shared<FrameCountingConsumer>();
+  ASSERT_TRUE(consumers_.add(counter, std::nullopt).is_ok());
+  ASSERT_TRUE(consumers_.prepare(MONO_48K).is_ok());
+
+  writeFrames(1, positionStamp(0, 1));
+  writeFrames(1, {.time = platformTime(42)});
+  ASSERT_TRUE(endSession().is_ok());
+
+  EXPECT_EQ(counter->takeOutput(), std::optional<size_t>(2 * FRAMES));
 }
 
 // NOLINTEND

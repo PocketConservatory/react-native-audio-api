@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,6 +26,8 @@ class FakeAudioConsumer final : public AudioConsumer {
     size_t channelCount = 0;
     /// Consume only.
     size_t numFrames = 0;
+    /// Consume through consumeCaptured() only.
+    std::optional<CaptureTime> captureTime;
     std::thread::id thread;
 
     bool operator==(const LoggedCall &) const = default;
@@ -39,11 +42,12 @@ class FakeAudioConsumer final : public AudioConsumer {
   }
 
   Result<NoneType, std::string> consume(const AudioBuffer &frames, size_t numFrames) override {
-    log(Call::Consume, frames.getNumberOfChannels(), numFrames);
-    if (failConsume.load()) {
-      return Err("Fake consumer cannot consume");
-    }
-    return Ok(None);
+    return logConsume(frames, numFrames, std::nullopt);
+  }
+
+  Result<NoneType, std::string>
+  consumeCaptured(const AudioBuffer &frames, size_t numFrames, CaptureTime time) override {
+    return logConsume(frames, numFrames, time);
   }
 
   Result<NoneType, std::string> close() override {
@@ -75,13 +79,27 @@ class FakeAudioConsumer final : public AudioConsumer {
   std::atomic<bool> failConsume{false};
 
  private:
-  void log(Call call, size_t channelCount, size_t numFrames) {
+  Result<NoneType, std::string>
+  logConsume(const AudioBuffer &frames, size_t numFrames, std::optional<CaptureTime> time) {
+    log(Call::Consume, frames.getNumberOfChannels(), numFrames, time);
+    if (failConsume.load()) {
+      return Err("Fake consumer cannot consume");
+    }
+    return Ok(None);
+  }
+
+  void log(
+      Call call,
+      size_t channelCount,
+      size_t numFrames,
+      std::optional<CaptureTime> time = std::nullopt) {
     std::scoped_lock lock(mutex_);
     log_.push_back(
         LoggedCall{
             .call = call,
             .channelCount = channelCount,
             .numFrames = numFrames,
+            .captureTime = time,
             .thread = std::this_thread::get_id(),
         });
   }

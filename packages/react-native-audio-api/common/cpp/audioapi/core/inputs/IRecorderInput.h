@@ -1,5 +1,6 @@
 #pragma once
 
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <audioapi/core/inputs/RecorderInputEvents.h>
 #include <audioapi/core/inputs/RouteLease.h>
 #include <audioapi/encoding/StreamFormat.h>
@@ -8,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace audioapi {
@@ -58,6 +60,13 @@ class IRecorderInput {
     return false;
   }
   [[nodiscard]] virtual double latency(double callbackSeconds) const = 0;
+
+  /// The platform's latest timing of the open stream, for resolving the positions its stamps
+  /// carry; nullopt when it has none. Called from a non-real-time thread, never with the
+  /// recorder's control mutex held, so it may take the input's stream lock.
+  [[nodiscard]] virtual std::optional<CaptureAnchor> captureAnchor() {
+    return std::nullopt;
+  }
 };
 
 std::shared_ptr<IRecorderInput> createPlatformRecorderInput(const AudioRecorderOptions &options);
