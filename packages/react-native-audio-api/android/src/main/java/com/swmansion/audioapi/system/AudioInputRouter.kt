@@ -57,7 +57,7 @@ class AudioInputRouter(
   private val linkRecoveryInFlight = AtomicBoolean(false)
 
   /** Runs the reroutes the router starts itself. */
-  private val rerouteWorker = CoalescingWorker(REROUTE_THREAD_KEEP_ALIVE_S)
+  private val rerouteWorker = CoalescingWorker()
 
   /** The input `getDevicesInfo().currentInputs` reports: the capturing device, else the selection. */
   val currentInputDeviceId: Int?
@@ -347,9 +347,5 @@ class AudioInputRouter(
     }
 
     return bluetoothScoLink.bringUp(input)
-  }
-
-  private companion object {
-    const val REROUTE_THREAD_KEEP_ALIVE_S = 15L
   }
 }

@@ -13,10 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Its one thread exits when idle, so the worker needs no shutdown, which a late device
  * callback would otherwise hit.
  */
-class CoalescingWorker(
-  keepAliveSeconds: Long,
-) {
-  private val executor = ThreadPoolExecutor(0, 1, keepAliveSeconds, TimeUnit.SECONDS, LinkedBlockingQueue())
+class CoalescingWorker {
+  private val executor = ThreadPoolExecutor(0, 1, KEEP_ALIVE_S, TimeUnit.SECONDS, LinkedBlockingQueue())
 
   /** Set while a run waits in [executor]. */
   private val pending = AtomicBoolean(false)
@@ -33,5 +31,9 @@ class CoalescingWorker(
       task()
     }
     return true
+  }
+
+  private companion object {
+    const val KEEP_ALIVE_S = 15L
   }
 }
