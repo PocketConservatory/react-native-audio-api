@@ -227,7 +227,19 @@ class BluetoothScoLink(
    *   request stays in place until [tearDown] so a late connection is not left dangling.
    */
   @RequiresApi(Build.VERSION_CODES.M)
-  fun bringUp(headsetMic: AudioDeviceInfo): Boolean = start(headsetMic) && awaitConnected()
+  fun bringUp(headsetMic: AudioDeviceInfo): Boolean {
+    if (!start(headsetMic) || !awaitConnected()) {
+      return false
+    }
+
+    // A route that was already on the headset reports no change, so the wait is what sees it up.
+    synchronized(linkLock) {
+      if (started) {
+        connected = true
+      }
+    }
+    return true
+  }
 
   /** Releases a link this instance started; does nothing otherwise. */
   fun tearDown() {
@@ -288,10 +300,9 @@ class BluetoothScoLink(
       }
     }
 
-    // A link that was already carrying audio reports no change, so take its state now.
+    // A link that was already carrying audio reports no change, so pin it now.
     synchronized(linkLock) {
       if (started && isScoAudioConnected()) {
-        connected = true
         pinScoOutputLocked()
       }
     }
