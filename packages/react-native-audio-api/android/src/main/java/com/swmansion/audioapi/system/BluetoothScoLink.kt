@@ -361,8 +361,9 @@ class BluetoothScoLink(
   /**
    * Android 12 (API 31) only: records whether this process holds a link request, so the next
    * process can release it after a death. A request is written synchronously, so a kill right after it
-   * still finds it; [start] never runs on the main thread. An erase runs under [linkLock] and
-   * only while [started] is false, so a concurrent request's record is never dropped.
+   * still finds it; [start] never runs on the main thread. Once a request can run, an erase
+   * runs under [linkLock] and only while [started] is false, so a concurrent request's record
+   * is never dropped; the constructor's erase precedes every request.
    */
   private fun recordLinkRequested(requested: Boolean) {
     if (Build.VERSION.SDK_INT != Build.VERSION_CODES.S) {
