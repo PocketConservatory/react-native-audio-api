@@ -234,7 +234,12 @@ class BluetoothScoLink(
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audioManager.clearCommunicationDevice()
-      recordLinkRequested(false)
+      // A request that started meanwhile keeps its record.
+      synchronized(linkLock) {
+        if (!started) {
+          recordLinkRequested(false)
+        }
+      }
     } else {
       @Suppress("DEPRECATION")
       audioManager.isBluetoothScoOn = false
@@ -263,8 +268,10 @@ class BluetoothScoLink(
 
     if (!requestLink(headsetMic.address)) {
       if (!alreadyStarted) {
-        synchronized(linkLock) { started = false }
-        recordLinkRequested(false)
+        synchronized(linkLock) {
+          started = false
+          recordLinkRequested(false)
+        }
       }
       Log.w(TAG, "Cannot route communication to the Bluetooth headset, its mic stays silent")
       return false
@@ -343,7 +350,8 @@ class BluetoothScoLink(
   /**
    * Android 12+: records whether this process holds a link request, so the next process can
    * release it after a death. A request is written synchronously, so a kill right after it
-   * still finds it; [start] never runs on the main thread.
+   * still finds it; [start] never runs on the main thread. An erase runs under [linkLock] and
+   * only while [started] is false, so a concurrent request's record is never dropped.
    */
   private fun recordLinkRequested(requested: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
