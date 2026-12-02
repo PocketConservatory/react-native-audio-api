@@ -1,6 +1,7 @@
 #pragma once
 
 #include <audioapi/HostObjects/sources/AudioBufferHostObject.h>
+#include <audioapi/core/inputs/CaptureTime.h>
 #include <jsi/jsi.h>
 #include <memory>
 #include <string>
@@ -77,6 +78,9 @@ struct AudioReadyPayload {
   std::shared_ptr<AudioBufferHostObject> buffer;
   int numFrames;
   double when;
+  /// When the buffer's first frame was captured, in seconds on CaptureTime's clock.
+  double captureTime = 0.0;
+  CaptureTimeSource captureTimeSource = CaptureTimeSource::Fallback;
 
   facebook::jsi::Object toJsiObject(facebook::jsi::Runtime &rt) const {
     facebook::jsi::Object obj(rt);
@@ -86,11 +90,18 @@ struct AudioReadyPayload {
       obj.setProperty(rt, "buffer", AudioBufferHostObject::createJsObject(rt, buffer));
       obj.setProperty(rt, "numFrames", numFrames);
       obj.setProperty(rt, "when", when);
+      obj.setProperty(rt, "captureTime", captureTime);
     } else {
       obj.setProperty(rt, "buffer", facebook::jsi::Value::null());
       obj.setProperty(rt, "numFrames", 0);
       obj.setProperty(rt, "when", 0.0);
+      obj.setProperty(rt, "captureTime", 0.0);
     }
+    obj.setProperty(
+        rt,
+        "captureTimeSource",
+        facebook::jsi::String::createFromAscii(
+            rt, captureTimeSource == CaptureTimeSource::Platform ? "platform" : "fallback"));
 
     return obj;
   }

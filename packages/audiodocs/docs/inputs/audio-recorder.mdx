@@ -986,12 +986,18 @@ interface OnAudioReadyEventType {
   buffer: AudioBuffer;
   numFrames: number;
   when: number;
+  captureTime: number;
+  captureTimeSource: 'platform' | 'fallback';
 }
 ```
 
 - `buffer` - The audio buffer containing the recorded PCM data. This buffer includes one or more channels of floating-point samples in the range of `-1.0` to `1.0`.
 - `numFrames` - The number of audio frames contained in this buffer. A frame represents a single sample across all channels.
 - `when` - The timestamp (in seconds) indicating when this buffer was captured, relative to the start of the recording session.
+- `captureTime` - When the first frame of this buffer was captured, in seconds on the platform's monotonic clock (`CLOCK_MONOTONIC` on Android, mach host time on iOS).
+- `captureTimeSource` - `'platform'` when the audio system timed the frames, `'fallback'` when the time was estimated from when the input callback ran.
+
+Unlike `when`, which counts the frames delivered so far, `captureTime` can be compared with other timestamps on the same clock, such as camera frames or the playback clock, to line recorded audio up with them. Frames dropped before they reached the callback show up as a jump in `captureTime`, and resampling to the callback's `sampleRate` is taken into account.
 
 ### File handling
 

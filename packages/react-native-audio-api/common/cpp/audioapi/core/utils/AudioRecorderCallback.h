@@ -12,6 +12,7 @@
 #include <audioapi/utils/Result.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -34,8 +35,13 @@ class AudioRecorderCallback final : public AudioConsumer {
   /// Builds the converter from @p streamFormat to the callback's format.
   Result<NoneType, std::string> prepare(const StreamFormat &streamFormat) override;
   /// Converts the frames to the callback's format and emits every full callback buffer. Fails
-  /// when the ring has no room for them; what fit is still emitted.
+  /// when the ring has no room for them; what fit is still emitted. The frames are taken to follow
+  /// the previous ones without a gap, so their capture time is extrapolated from the last one given.
   Result<NoneType, std::string> consume(const AudioBuffer &frames, size_t numFrames) override;
+  /// consume(), with @p time, when the first of @p frames was captured. Each emitted buffer carries
+  /// the capture time of its own first frame, mapped back through the resampler.
+  Result<NoneType, std::string>
+  consumeCaptured(const AudioBuffer &frames, size_t numFrames, CaptureTime time) override;
   /// Emits what is left, even short of a full callback buffer.
   Result<NoneType, std::string> close() override;
 
@@ -57,7 +63,11 @@ class AudioRecorderCallback final : public AudioConsumer {
   pushChannels(const AudioBuffer &frames, size_t start, int numFrames);
   /// Emits every full callback buffer, or with @p flush everything the ring holds.
   void emitAudioData(bool flush = false);
-  void invokeCallback(const std::shared_ptr<AudioBuffer> &buffer, int numFrames);
+  /// The capture time of the output frame @p outputFrame frames into the stream: the input frame
+  /// it was resampled from, timed from the capture mark of the input buffer that frame came in.
+  /// Drops the marks no later output frame can need.
+  CaptureTime captureTimeOfOutputFrame(int64_t outputFrame);
+  void invokeCallback(const std::shared_ptr<AudioBuffer> &buffer, int numFrames, CaptureTime time);
   void releaseProcessingResources();
 
   float sampleRate_;
@@ -79,6 +89,20 @@ class AudioRecorderCallback final : public AudioConsumer {
   std::unique_ptr<r8b::MultiChannelResampler> resampler_;
   std::unique_ptr<AudioBuffer> remixedChunk_; // one chunk, callback channel count
   std::unique_ptr<AudioBuffer> resamplerOutput_;
+
+  /// The capture time of the input frame at @p inputFrame frames into the stream.
+  struct CaptureMark {
+    double inputFrame;
+    CaptureTime time;
+  };
+  /// One mark per consumeCaptured() buffer, oldest first, dropped once every output frame resampled
+  /// from it has been emitted; so it holds at most the input behind what the ring and resampler
+  /// hold. All three counts restart with each prepare().
+  std::deque<CaptureMark> captureMarks_;
+  /// Input frames converted into the ring. Fractional once the ring loses resampled frames.
+  double inputFramesConverted_ = 0;
+  /// Output frames emitted to JS.
+  int64_t streamFramesEmitted_ = 0;
 };
 
 } // namespace audioapi
