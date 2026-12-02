@@ -83,7 +83,10 @@ export interface OnAudioReadyEventType {
   /**
    * Where `captureTime` came from: `'platform'` when the audio system timed the
    * captured frames, `'fallback'` when it was estimated from when the input
-   * callback ran.
+   * callback ran. On Android the first buffers after a start, resume or route
+   * change can be `'fallback'` until the stream reports its first timestamp;
+   * OpenSL ES streams are always `'fallback'`. An iOS `'fallback'` time is the
+   * callback time, so it can be up to one buffer late.
    */
   captureTimeSource: 'platform' | 'fallback';
 }
