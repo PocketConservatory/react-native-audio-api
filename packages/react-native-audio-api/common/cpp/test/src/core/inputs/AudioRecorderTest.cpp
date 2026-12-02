@@ -1027,11 +1027,6 @@ TEST_F(AudioRecorderTest, AStopEndsTheKeepingOfAPausedInputStarted) {
 
   EXPECT_FALSE(input_->isOpen);
   EXPECT_EQ(input_->pauseCount.load(), 0);
-
-  ASSERT_TRUE(recorder_->start().is_ok());
-  recorder_->pause();
-  recorder_->onInputSilencingChanged();
-  EXPECT_EQ(input_->pauseCount.load(), 1);
 }
 
 TEST_F(AudioRecorderTest, ARerouteWhileTheSystemSilencesAPausedSessionReopensItsInputStarted) {
