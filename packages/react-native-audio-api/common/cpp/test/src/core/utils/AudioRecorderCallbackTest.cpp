@@ -215,14 +215,16 @@ TEST_P(AudioRecorderCallbackTest, ThePartialBufferFlushedOnCloseIsTimedFromItsFi
 }
 
 TEST_F(AudioRecorderCallbackTest, OutputTheRingLostDoesNotShiftTheFramesAfterIt) {
-  makeCallback(16000);
-  prepare(48000);
-  // One buffer whose resampled output outgrows the ring part way through: the chunk that overflows
-  // has its output lost after the resampler took it in, and the rest of the buffer is dropped.
-  AudioBuffer oversized(60000, 1, 48000);
+  makeCallback(48000);
+  prepare(8000);
+  // r8brain primes on the first 2048-frame chunk and then emits 10302 frames for the second, more
+  // than the 8192-frame ring holds. That chunk's output is lost after the resampler took it in, and
+  // it is far from proportional to its input (2048 in, ~1717 worth out), so miscounting it shifts
+  // every later frame by hundreds of input frames.
+  AudioBuffer oversized(4096, 1, 8000);
   EXPECT_TRUE(callback_
                   ->consumeCaptured(
-                      oversized, 60000, {.timeNs = T0_NS, .source = CaptureTimeSource::Platform})
+                      oversized, 4096, {.timeNs = T0_NS, .source = CaptureTimeSource::Platform})
                   .is_err());
   emitted_.clear();
 
@@ -234,10 +236,8 @@ TEST_F(AudioRecorderCallbackTest, OutputTheRingLostDoesNotShiftTheFramesAfterIt)
   ASSERT_TRUE(callback_->close().is_ok());
 
   const auto [payload, frame] = loudestFrame(emitted_);
-  const double emittedAt = emitted_[payload].captureTime + frame / 16000.0;
-  // Within the output frame the impulse falls in; miscounting the lost output moves it by tens of
-  // milliseconds.
-  EXPECT_NEAR(emittedAt, inputFrameSeconds(RESUMED_NS, IMPULSE_FRAME), 1.0 / 16000);
+  const double emittedAt = emitted_[payload].captureTime + frame / 48000.0;
+  EXPECT_NEAR(emittedAt, inputFrameSeconds(RESUMED_NS, IMPULSE_FRAME), 1.0 / 48000);
 }
 
 TEST_F(AudioRecorderCallbackTest, WithoutResamplingEveryBufferIsTimedExactly) {
