@@ -1,10 +1,5 @@
 package com.swmansion.audioapi.system
 
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-
 /** The output device the native players open on, see `NativeOutputRouting.h`. */
 object NativeOutputRouting {
   init {
@@ -16,14 +11,8 @@ object NativeOutputRouting {
 
   private const val FOLLOW_THREAD_KEEP_ALIVE_S = 15L
 
-  /**
-   * Runs the player reopens one at a time. Its one thread exits when idle, so the executor
-   * needs no shutdown.
-   */
-  private val followExecutor = ThreadPoolExecutor(0, 1, FOLLOW_THREAD_KEEP_ALIVE_S, TimeUnit.SECONDS, LinkedBlockingQueue())
-
-  /** Set while a reopen waits in [followExecutor]; it covers any pin made meanwhile. */
-  private val followPending = AtomicBoolean(false)
+  /** Reopens the players; a waiting reopen reads the pin when it runs, so it covers later pins. */
+  private val followWorker = CoalescingWorker(FOLLOW_THREAD_KEEP_ALIVE_S)
 
   /**
    * Makes media output play on [deviceId], or on the platform's choice when null, and reopens
@@ -33,16 +22,7 @@ object NativeOutputRouting {
   @JvmStatic
   fun pinOutputDevice(deviceId: Int?) {
     storePinnedOutputDevice(deviceId ?: SYSTEM_DEFAULT_DEVICE_ID)
-
-    if (followPending.getAndSet(true)) {
-      return
-    }
-
-    followExecutor.execute {
-      // Cleared before reopening, so a pin made from here on queues a reopen of its own.
-      followPending.set(false)
-      followPinnedOutputDevice()
-    }
+    followWorker.request(::followPinnedOutputDevice)
   }
 
   /** Stores the pin only; streams opened from now on use it. */
