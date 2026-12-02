@@ -37,11 +37,13 @@ import java.lang.ref.WeakReference
  * communication-device listener: the communication route changes well before SCO audio comes
  * up or goes down, and a stream reopened in between lands on a device about to go silent.
  *
- * A link this process requested is released even if the process dies before [tearDown]. Android
- * drops a dead process's communication device, but Android 12 before 12L, and 13 before its first
- * quarterly release, never stop the SCO audio it started, so the headset stays in call audio and
- * every app's media stays silent. Each request is recorded in shared preferences until its
- * [tearDown], and the next process to create this class releases a link left behind with one.
+ * On Android 12 (API 31), a link this process requested is released even if the process dies
+ * before [tearDown]. Android drops a dead process's communication device, but Android 12 before
+ * 12L never stops the SCO audio it started, so the headset stays in call audio and every app's
+ * media stays silent. Each request is recorded in shared preferences until its [tearDown], and
+ * the next process to create this class releases a link left behind with one. Android 13 before
+ * its first quarterly release has the same bug, but it applies a communication device request
+ * asynchronously, so the release's clear could land before its request and is not attempted.
  */
 class BluetoothScoLink(
   private val audioManager: AudioManager,
@@ -357,13 +359,13 @@ class BluetoothScoLink(
   }
 
   /**
-   * Android 12+: records whether this process holds a link request, so the next process can
-   * release it after a death. A request is written synchronously, so a kill right after it
+   * Android 12 (API 31) only: records whether this process holds a link request, so the next
+   * process can release it after a death. A request is written synchronously, so a kill right after it
    * still finds it; [start] never runs on the main thread. An erase runs under [linkLock] and
    * only while [started] is false, so a concurrent request's record is never dropped.
    */
   private fun recordLinkRequested(requested: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (Build.VERSION.SDK_INT != Build.VERSION_CODES.S) {
       return
     }
 
@@ -379,7 +381,7 @@ class BluetoothScoLink(
    * stop path; a link another app still requests stays up, because SCO stays requested.
    */
   private fun releaseLinkLeftByDeadProcess() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (Build.VERSION.SDK_INT != Build.VERSION_CODES.S) {
       return
     }
 
@@ -394,13 +396,11 @@ class BluetoothScoLink(
       return
     }
 
-    if (isConnected()) {
-      val headset = scoOutputFor(audioManager.availableCommunicationDevices, headsetAddress = null)
-      if (headset != null && audioManager.setCommunicationDevice(headset)) {
-        audioManager.clearCommunicationDevice()
-      }
+    val leftLink = audioManager.communicationDevice?.takeIf { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+    if (leftLink != null && audioManager.setCommunicationDevice(leftLink)) {
+      audioManager.clearCommunicationDevice()
     }
-    record.edit().putBoolean(LINK_REQUESTED_KEY, false).apply()
+    recordLinkRequested(false)
   }
 
   private fun hasPermission(permission: String): Boolean {
