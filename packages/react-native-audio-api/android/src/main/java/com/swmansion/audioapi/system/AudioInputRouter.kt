@@ -281,8 +281,9 @@ class AudioInputRouter(
 
   /** Tears down any routing still up, for when the module goes away mid-recording. */
   fun cleanup() {
-    bluetoothScoLink.stopObserving()
+    // Torn down first, so a capture starting meanwhile cannot pin the output after the final unpin.
     bluetoothScoLink.tearDown()
+    bluetoothScoLink.stopObserving()
   }
 
   /**

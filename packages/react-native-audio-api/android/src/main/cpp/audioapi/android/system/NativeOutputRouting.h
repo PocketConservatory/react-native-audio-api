@@ -26,8 +26,8 @@ class AndroidAudioPlayer;
 /// output device change, even over an output the user picks in the system switcher, and then
 /// the platform chooses again. The pin follows the platform's reported SCO audio state, not the
 /// requests, since a stream reopened between a request and the platform completing it lands on
-/// a device that is about to go silent. Voice-communication players are not pinned: they already follow
-/// the communication device.
+/// a device that is about to go silent. Voice-communication players are not pinned: they already
+/// follow the communication device.
 class NativeOutputRouting : public jni::JavaClass<NativeOutputRouting> {
  public:
   static auto constexpr kJavaDescriptor = "Lcom/swmansion/audioapi/system/NativeOutputRouting;";
