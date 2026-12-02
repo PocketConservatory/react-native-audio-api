@@ -98,6 +98,24 @@ TEST(ActiveRecorderHandleTest, PauseAndResumeReachTheOccupant) {
   EXPECT_TRUE(recorder->isRecording());
 }
 
+TEST(ActiveRecorderHandleTest, TheEndOfASilencingReachesTheOccupant) {
+  auto sessions = std::make_shared<RecordingSessionManager>();
+  auto handle = std::make_shared<ActiveRecorderHandle>(sessions);
+  auto input = std::make_shared<FakeRecorderInput>();
+  auto recorder = makeRecorder(sessions, input);
+
+  handle->onInputSilencingChanged();
+
+  ASSERT_TRUE(recorder->start().is_ok());
+  input->silencedBySystem.store(true);
+  recorder->pause();
+  input->silencedBySystem.store(false);
+  handle->onInputSilencingChanged();
+
+  EXPECT_FALSE(input->running.load());
+  EXPECT_EQ(input->pauseCount.load(), 1);
+}
+
 TEST(ActiveRecorderHandleTest, RefusedResumeKeepsSessionPausedAndReturnsTheReason) {
   auto sessions = std::make_shared<RecordingSessionManager>();
   auto handle = std::make_shared<ActiveRecorderHandle>(sessions);

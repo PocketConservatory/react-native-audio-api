@@ -9,6 +9,9 @@ import com.swmansion.audioapi.AudioAPIModule
 import java.lang.ref.WeakReference
 import java.util.HashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Emits `interruption` when the system silences the active recorder's capture (a call, the
@@ -22,6 +25,9 @@ import java.util.concurrent.Executor
  * `ended` is held while the audio mode is a call mode other than the one at `began`, so a recording
  * is not resumed mid-call. A system call silences capture while still ringing, so its call mode
  * starts after `began`; a communication mode the host app had already set does not hold `ended`.
+ *
+ * The silencing is published to the recorder, which keeps a stream paused meanwhile started, so its
+ * configuration stays listed and the silencing is seen to end.
  */
 class RecordingSilenceListener(
   private val audioManager: AudioManager,
@@ -34,6 +40,21 @@ class RecordingSilenceListener(
 
   @Volatile
   private var isCaptureSilenced = false
+    set(silenced) {
+      val hasEnded = field && !silenced
+      field = silenced
+      NativeRecorderControl.setCaptureSilenced(silenced)
+      if (hasEnded) {
+        silencingEndExecutor.execute { NativeRecorderControl.captureSilencingEnded() }
+      }
+    }
+
+  /**
+   * Hands the end of a silencing to the recorder, which can wait on a stop in progress, off the
+   * main thread. Its one thread exits when idle, so the executor needs no shutdown.
+   */
+  private val silencingEndExecutor =
+    ThreadPoolExecutor(0, 1, SILENCING_END_THREAD_KEEP_ALIVE_S, TimeUnit.SECONDS, LinkedBlockingQueue())
 
   /** The audio mode when `began` was emitted; null while no interruption is in progress. */
   @Volatile
@@ -215,5 +236,6 @@ class RecordingSilenceListener(
 
   companion object {
     private const val MODE_POLL_INTERVAL_MS = 1_000L
+    private const val SILENCING_END_THREAD_KEEP_ALIVE_S = 15L
   }
 }

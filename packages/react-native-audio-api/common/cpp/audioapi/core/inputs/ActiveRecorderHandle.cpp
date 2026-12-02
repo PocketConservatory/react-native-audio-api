@@ -37,6 +37,12 @@ RecorderState ActiveRecorderHandle::resume() {
   return recorder->getState();
 }
 
+void ActiveRecorderHandle::onInputSilencingChanged() {
+  if (auto recorder = sessionManager_->occupant()) {
+    recorder->onInputSilencingChanged();
+  }
+}
+
 Result<NoneType, std::string> ActiveRecorderHandle::rerouteInput() {
   auto recorder = sessionManager_->occupant();
   if (recorder == nullptr) {

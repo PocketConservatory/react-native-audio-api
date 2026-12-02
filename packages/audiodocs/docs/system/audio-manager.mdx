@@ -139,7 +139,7 @@ Emits the `interruption` event when the system silences the active recorder's ca
 - `began` (`shouldResume: false`) once per interruption, including a recording that starts already silenced.
 - `ended` (`shouldResume: true`) once capture is no longer silenced. If a call started after `began`, `ended` waits until the call is over.
 
-Don't pause the recorder on `began`: a paused recorder stops capturing, so `ended` is not reported until it resumes. While capture is silenced the recording continues with silence.
+While capture is silenced the recording continues with silence. The recorder may be paused on `began`: a pause made while capture is silenced keeps the input running, so `ended` is still reported, and the input stops once the silencing ends. A silencing that begins while the recorder is already paused is not reported until it resumes.
 
 Unlike [`observeAudioInterruptions`](#observeaudiointerruptions), it requests no audio focus, so other apps' playback neither stops nor interrupts the recording. It is a no-op on iOS, web and below Android 10 (API 29).
 

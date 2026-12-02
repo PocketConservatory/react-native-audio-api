@@ -32,6 +32,9 @@ class ActiveRecorderHandle final {
   /// reads as Paused.
   RecorderState resume();
 
+  /// The occupant's AudioRecorder::onInputSilencingChanged(). Can block, so not for a UI thread.
+  void onInputSilencingChanged();
+
   /// The occupant's AudioRecorder::rerouteInput(); Ok when the slot is empty.
   Result<NoneType, std::string> rerouteInput();
 
