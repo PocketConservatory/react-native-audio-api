@@ -28,6 +28,12 @@ object NativeRecorderControl {
   /** Audio session id of the open capture stream; 0 when there is none. Non-blocking. */
   fun captureSessionId(): Int = activeCaptureSessionId()
 
+  /** Whether the system silences the open capture stream. Non-blocking. */
+  fun setCaptureSilenced(isSilenced: Boolean) = publishCaptureSilenced(isSilenced)
+
+  /** Stops a paused recorder's stream kept started for a silencing that is over. Blocking. */
+  fun captureSilencingEnded() = onCaptureSilencingEnded()
+
   @JvmStatic
   private external fun stopActiveRecording(): Int
 
@@ -42,4 +48,10 @@ object NativeRecorderControl {
 
   @JvmStatic
   private external fun activeCaptureSessionId(): Int
+
+  @JvmStatic
+  private external fun publishCaptureSilenced(isSilenced: Boolean)
+
+  @JvmStatic
+  private external fun onCaptureSilencingEnded()
 }

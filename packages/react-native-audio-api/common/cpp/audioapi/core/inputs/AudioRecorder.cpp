@@ -141,7 +141,10 @@ Result<NoneType, std::string> AudioRecorder::resume() {
   // follow it.
   setSessionState({.phase = Phase::Open, .isPaused = true});
 
-  auto resumeResult = input_->resume();
+  // A pause during the system's silencing left the input started.
+  auto resumeResult = std::exchange(session_.isInputKeptStarted, false)
+      ? Result<NoneType, std::string>::Ok(None)
+      : input_->resume();
   auto formatResult = input_->getCurrentFormat();
 
   if (formatResult.is_ok()) {
@@ -187,8 +190,21 @@ void AudioRecorder::pause() {
       return;
     case Phase::Open:
       setSessionState({.phase = Phase::Open, .isPaused = true});
-      input_->pause();
+      // Stopping it would hide from the system the capture whose silencing it reports ending.
+      session_.isInputKeptStarted = input_->isSilencedBySystem();
+      if (!session_.isInputKeptStarted) {
+        input_->pause();
+      }
       return;
+  }
+}
+
+void AudioRecorder::onInputSilencingChanged() {
+  std::scoped_lock controlLock(controlMutex_);
+
+  if (session_.isInputKeptStarted && !input_->isSilencedBySystem()) {
+    session_.isInputKeptStarted = false;
+    input_->pause();
   }
 }
 
@@ -384,6 +400,7 @@ Result<NoneType, std::string> AudioRecorder::reopenInput(
     }
 
     input_->close();
+    session_.isInputKeptStarted = false;
     closedGeneration = ++session_.inputGeneration;
   }
   reopenedGeneration = closedGeneration;
@@ -403,6 +420,8 @@ Result<NoneType, std::string> AudioRecorder::reopenInput(
 
 Result<NoneType, std::string> AudioRecorder::openInput(RouteLease route, InputOpenPurpose purpose) {
   const bool isPaused = getSessionState().isPaused;
+  // As in pause(): a paused session's input opens started while the system silences it.
+  const bool keepsInputStarted = isPaused && input_->isSilencedBySystem();
 
   return input_
       ->open(
@@ -410,9 +429,10 @@ Result<NoneType, std::string> AudioRecorder::openInput(RouteLease route, InputOp
           purpose,
           inputGate_,
           RecorderInputEvents(weak_from_this(), session_.inputGeneration))
-      .and_then([this, isPaused](NoneType) {
+      .and_then([this, isPaused, keepsInputStarted](NoneType) {
         // Paused while the route was on its way: the input opens stopped.
-        return isPaused ? Result<NoneType, std::string>::Ok(None) : input_->start();
+        return isPaused && !keepsInputStarted ? Result<NoneType, std::string>::Ok(None)
+                                              : input_->start();
       })
       .and_then([this](NoneType) {
         // Read only now: starting can reconfigure the input.
@@ -432,7 +452,8 @@ Result<NoneType, std::string> AudioRecorder::openInput(RouteLease route, InputOp
           return Result<NoneType, std::string>::Ok(None);
         });
       })
-      .map([this, isPaused](NoneType) {
+      .map([this, isPaused, keepsInputStarted](NoneType) {
+        session_.isInputKeptStarted = keepsInputStarted;
         setSessionState({.phase = Phase::Open, .isPaused = isPaused});
         return None;
       });
@@ -443,6 +464,7 @@ std::shared_ptr<AudioFileWriter> AudioRecorder::endSession() {
   input_->onSessionEnded();
   input_->close();
   ++session_.inputGeneration;
+  session_.isInputKeptStarted = false;
   session_.format.reset();
   session_.lastBufferSeconds.store(0.0, std::memory_order_relaxed);
   session_.recordedSeconds->store(0.0, std::memory_order_relaxed);

@@ -943,6 +943,136 @@ TEST_F(AudioRecorderTest, APauseOfAnInputTheSystemStoppedHoldsUntilResume) {
   EXPECT_EQ(encodedBuffers(), 1);
 }
 
+// The system reports the end of a silencing only for a started stream, so a pause keeps it started.
+TEST_F(AudioRecorderTest, APauseWhileTheSystemSilencesTheInputKeepsItStartedAndDropsItsFrames) {
+  enableFileOutput();
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+
+  recorder_->pause();
+
+  EXPECT_TRUE(recorder_->isPaused());
+  EXPECT_TRUE(input_->running.load());
+  EXPECT_EQ(input_->pauseCount.load(), 0);
+  input_->deliverFrames(FRAMES);
+  ASSERT_TRUE(recorder_->stop().is_ok());
+  EXPECT_EQ(encodedBuffers(), 0);
+}
+
+TEST_F(AudioRecorderTest, AResumeOfAnInputKeptStartedDoesNotStartItAgain) {
+  enableFileOutput();
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+
+  ASSERT_TRUE(recorder_->resume().is_ok());
+
+  EXPECT_TRUE(recorder_->isRecording());
+  EXPECT_EQ(input_->startCount.load(), 1);
+  EXPECT_EQ(input_->resumeCount.load(), 0);
+  input_->deliverFrames(FRAMES);
+  ASSERT_TRUE(recorder_->stop().is_ok());
+  EXPECT_EQ(encodedBuffers(), 1);
+}
+
+TEST_F(AudioRecorderTest, TheEndOfASilencingStopsAnInputAPauseKeptStartedOnce) {
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+
+  input_->silencedBySystem.store(false);
+  recorder_->onInputSilencingChanged();
+  recorder_->onInputSilencingChanged();
+
+  EXPECT_TRUE(recorder_->isPaused());
+  EXPECT_FALSE(input_->running.load());
+  EXPECT_EQ(input_->pauseCount.load(), 1);
+  ASSERT_TRUE(recorder_->resume().is_ok());
+  EXPECT_EQ(input_->resumeCount.load(), 1);
+  EXPECT_TRUE(recorder_->isRecording());
+}
+
+TEST_F(AudioRecorderTest, AChangeInSilencingWhileTheInputIsNotKeptStartedLeavesItAsItIs) {
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+  ASSERT_TRUE(recorder_->resume().is_ok());
+
+  input_->silencedBySystem.store(false);
+  recorder_->onInputSilencingChanged();
+
+  EXPECT_TRUE(recorder_->isRecording());
+  EXPECT_TRUE(input_->running.load());
+  EXPECT_EQ(input_->pauseCount.load(), 0);
+
+  // Paused before the silencing began: the input is already stopped.
+  recorder_->pause();
+  input_->silencedBySystem.store(true);
+  recorder_->onInputSilencingChanged();
+  input_->silencedBySystem.store(false);
+  recorder_->onInputSilencingChanged();
+
+  EXPECT_TRUE(recorder_->isPaused());
+  EXPECT_EQ(input_->pauseCount.load(), 1);
+}
+
+TEST_F(AudioRecorderTest, AStopEndsTheKeepingOfAPausedInputStarted) {
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+
+  ASSERT_TRUE(recorder_->stop().is_ok());
+  input_->silencedBySystem.store(false);
+  recorder_->onInputSilencingChanged();
+
+  EXPECT_FALSE(input_->isOpen);
+  EXPECT_EQ(input_->pauseCount.load(), 0);
+
+  ASSERT_TRUE(recorder_->start().is_ok());
+  recorder_->pause();
+  recorder_->onInputSilencingChanged();
+  EXPECT_EQ(input_->pauseCount.load(), 1);
+}
+
+TEST_F(AudioRecorderTest, ARerouteWhileTheSystemSilencesAPausedSessionReopensItsInputStarted) {
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+
+  ASSERT_TRUE(recorder_->rerouteInput().is_ok());
+
+  EXPECT_TRUE(recorder_->isPaused());
+  EXPECT_TRUE(input_->running.load());
+  EXPECT_EQ(input_->startCount.load(), 2);
+
+  input_->silencedBySystem.store(false);
+  recorder_->onInputSilencingChanged();
+
+  EXPECT_FALSE(input_->running.load());
+  EXPECT_EQ(input_->pauseCount.load(), 1);
+  EXPECT_TRUE(recorder_->isPaused());
+}
+
+TEST_F(AudioRecorderTest, ASilencingEndingDuringARerouteReopensAPausedInputStopped) {
+  ASSERT_TRUE(recorder_->start().is_ok());
+  input_->silencedBySystem.store(true);
+  recorder_->pause();
+  input_->duringAcquireRoute = [this] {
+    input_->silencedBySystem.store(false);
+    recorder_->onInputSilencingChanged();
+  };
+
+  ASSERT_TRUE(recorder_->rerouteInput().is_ok());
+
+  EXPECT_TRUE(recorder_->isPaused());
+  EXPECT_TRUE(input_->isOpen);
+  EXPECT_FALSE(input_->running.load());
+  EXPECT_EQ(input_->startCount.load(), 1);
+  EXPECT_EQ(input_->pauseCount.load(), 0);
+  ASSERT_TRUE(recorder_->resume().is_ok());
+  EXPECT_EQ(input_->resumeCount.load(), 1);
+}
+
 TEST_F(AudioRecorderTest, DestroyingARecordingRecorderFinalizesItsFile) {
   enableFileOutput();
   ASSERT_TRUE(recorder_->start().is_ok());

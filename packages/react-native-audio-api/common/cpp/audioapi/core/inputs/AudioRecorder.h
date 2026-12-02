@@ -67,6 +67,11 @@ class AudioRecorder final : public std::enable_shared_from_this<AudioRecorder> {
   /// session goes on as it is. Ignored once that opening has ended.
   void onInputFailed(uint64_t openedGeneration, const std::string &reason);
 
+  /// IRecorderInput::isSilencedBySystem() changed: a paused session whose input a pause kept
+  /// started for the silencing has it stopped once the silencing is over. Blocks on the control
+  /// mutex, so not for a UI thread.
+  void onInputSilencingChanged();
+
   /// Takes effect at the next start(): a recording session keeps the file output it started with,
   /// so calling this while not idle fails and changes nothing.
   Result<NoneType, std::string> enableFileOutput(std::shared_ptr<AudioFileProperties> properties);
@@ -103,6 +108,7 @@ class AudioRecorder final : public std::enable_shared_from_this<AudioRecorder> {
   /// | Idle      | closed                                      | not prepared                     |
   /// | Starting  | closed, route on its way                    | not prepared                     |
   /// | Open      | open; started unless SessionState::isPaused | prepared for SessionData::format |
+  /// |           | (SessionData::isInputKeptStarted overrides) |                                  |
   /// | Rerouting | closed, route on its way                    | prepared for the old format      |
   ///
   /// Starting already holds the session's claim, so only the start that won it acquires a route.
@@ -128,6 +134,8 @@ class AudioRecorder final : public std::enable_shared_from_this<AudioRecorder> {
     /// Bumped every time the input is closed, and by a reroute while starting, so it identifies one
     /// opening of the input, or the route a start waits for.
     uint64_t inputGeneration = 0;
+    /// The session is paused but its input was left started, because the system was silencing it.
+    bool isInputKeptStarted = false;
     std::optional<StreamFormat> format;
     /// Written only by the audio thread, through the armed gate.
     std::atomic<double> lastBufferSeconds{0.0};

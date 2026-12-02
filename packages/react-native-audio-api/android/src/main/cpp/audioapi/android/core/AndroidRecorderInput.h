@@ -43,6 +43,8 @@ class AndroidRecorderInput final : public IRecorderInput,
 
   [[nodiscard]] Result<StreamFormat, std::string> getCurrentFormat() const override;
   [[nodiscard]] bool isRunning() const override;
+  /// As NativeRecorderControl publishes it. A reroute keeps it, like the published session id.
+  [[nodiscard]] bool isSilencedBySystem() const override;
   [[nodiscard]] double latency(double callbackSeconds) const override;
 
   /// Audio thread. Oboe delivers interleaved float32 and the recorder takes planar, so each

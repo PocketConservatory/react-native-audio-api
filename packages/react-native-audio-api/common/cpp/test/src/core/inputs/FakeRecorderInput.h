@@ -52,6 +52,11 @@ class FakeRecorderInput final : public IRecorderInput {
   std::optional<RecorderInputEvents> events;
   bool isOpen = false;
   std::atomic<bool> running{false};
+  /// What isSilencedBySystem() returns.
+  std::atomic<bool> silencedBySystem{false};
+  std::atomic<int> startCount{0};
+  std::atomic<int> pauseCount{0};
+  std::atomic<int> resumeCount{0};
 
   RouteLease acquireRoute() noexcept override {
     routesAcquired.fetch_add(1);
@@ -88,11 +93,13 @@ class FakeRecorderInput final : public IRecorderInput {
       format = *std::exchange(formatAfterStart, std::nullopt);
     }
     running.store(true);
+    startCount.fetch_add(1);
     return Result<NoneType, std::string>::Ok(None);
   }
 
   void pause() override {
     running.store(false);
+    pauseCount.fetch_add(1);
   }
 
   Result<NoneType, std::string> resume() override {
@@ -100,6 +107,7 @@ class FakeRecorderInput final : public IRecorderInput {
       return Result<NoneType, std::string>::Err(*resumeError);
     }
     running.store(true);
+    resumeCount.fetch_add(1);
     return Result<NoneType, std::string>::Ok(None);
   }
 
@@ -127,6 +135,10 @@ class FakeRecorderInput final : public IRecorderInput {
 
   [[nodiscard]] bool isRunning() const override {
     return running.load();
+  }
+
+  [[nodiscard]] bool isSilencedBySystem() const override {
+    return silencedBySystem.load();
   }
 
   [[nodiscard]] double latency(double callbackSeconds) const override {
