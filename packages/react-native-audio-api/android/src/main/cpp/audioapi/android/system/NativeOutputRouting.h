@@ -15,19 +15,12 @@ using namespace facebook;
 
 class AndroidAudioPlayer;
 
-/// @brief The output device media players open on, set from the Kotlin BluetoothScoLink.
+/// @brief The output device media players open on; the Kotlin BluetoothScoLink decides when it
+/// is set.
 ///
-/// Invariant: from the platform reporting SCO audio up on a link this process requested until
-/// it reports SCO audio down, every media output stream the process opens plays on that link's
-/// output. Bringing SCO up makes Android suspend A2DP, and a stream left on the platform's
-/// choice keeps playing into the suspended link, silently. Once SCO audio is down they reopen on
-/// that headset's A2DP output, because the platform's own routing can keep sending media to the
-/// SCO output after a stream was routed there explicitly; that restore holds until the next
-/// output device change, even over an output the user picks in the system switcher, and then
-/// the platform chooses again. The pin follows the platform's reported SCO audio state, not the
-/// requests, since a stream reopened between a request and the platform completing it lands on
-/// a device that is about to go silent. Voice-communication players are not pinned: they already
-/// follow the communication device.
+/// Every media player opens its stream on the pinned device (kSystemDefaultDeviceId leaves it to
+/// the platform), and a pin change reopens the live ones. Voice-communication players are not
+/// pinned: they already follow the communication device.
 class NativeOutputRouting : public jni::JavaClass<NativeOutputRouting> {
  public:
   static auto constexpr kJavaDescriptor = "Lcom/swmansion/audioapi/system/NativeOutputRouting;";

@@ -9,10 +9,8 @@ object NativeOutputRouting {
   /** Oboe's `kUnspecified`: the platform picks the output device. */
   private const val SYSTEM_DEFAULT_DEVICE_ID = 0
 
-  private const val FOLLOW_THREAD_KEEP_ALIVE_S = 15L
-
   /** Reopens the players; a waiting reopen reads the pin when it runs, so it covers later pins. */
-  private val followWorker = CoalescingWorker(FOLLOW_THREAD_KEEP_ALIVE_S)
+  private val followWorker = CoalescingWorker()
 
   /**
    * Makes media output play on [deviceId], or on the platform's choice when null, and reopens

@@ -330,7 +330,10 @@ void AndroidAudioPlayer::onErrorAfterClose(oboe::AudioStream *stream, oboe::Resu
 }
 
 void AndroidAudioPlayer::followPinnedOutputDevice() {
-  if (outputProfile_ == AndroidOutputProfile::VoiceCommunication || driverMutex_ == nullptr) {
+  // context_ is bound before the first stream opens, whose release-store of isInitialized_
+  // publishes it, so it may only be read once that store is seen.
+  if (outputProfile_ == AndroidOutputProfile::VoiceCommunication || driverMutex_ == nullptr ||
+      !isInitialized_.load(std::memory_order_acquire)) {
     return;
   }
 
